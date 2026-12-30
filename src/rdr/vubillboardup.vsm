@@ -1,0 +1,219 @@
+; vubillboardup.vsm -- the corners of billboards, turned to the camera
+;
+; For Rdr_BillboardUPProc() and Rdr_BillboardSPRITEProc() of bb.c, two billboards in each run. The name of
+; the file and every label are of the prototype. (prototype name)
+;
+; A billboard is four quadwords: its place, and then three offsets from there to corners. The four corners
+; come out in their place, in the order that g_bbTexCoords of bb.c has: bottom left, top left, bottom right
+; and top right. The third offset of a billboard that turns with the camera is not used.
+;
+;     vf01-vf04, vf05-vf08    the two billboards of one group, in and out
+;     vf11-vf14, vf15-vf18    those of the other, which the EE stores and loads while the first is worked on
+;     vf27-vf30   a matrix, from VU0_LOAD_MATRIX of vu0asm.h: s_basis of bb.c, or the rotation of the camera
+;     vf31        where the camera is
+
+; vcallms 0x000: upright billboards, vf01 to vf08. They turn around y only
+;
+;     side    = the direction from the camera to the place, level, of length 1 and turned by 90 degrees
+;     corner  = place + offset * (side.x, 1, side.z)
+;
+; The matrix, s_basis, makes the turn. An offset has how far to the side the corner is, in x and again in z,
+; and in y how high. `side` is found in vf26 for the first billboard, and in vf24 for the second one, which
+; begins while the first waits for its `rsqrt`.
+Rdr_BillboardUPEntry1:
+    sub.xyzw    vf26, vf01, vf31      nop
+    add.y       vf26, vf00, vf00      nop
+
+    mul.xyz     vf25, vf26, vf26      nop
+    addy.x      vf25, vf25, vf25y     nop
+    addz.x      vf25, vf25, vf25z     nop
+
+    nop                               rsqrt   Q, vf00w, vf25x
+
+    sub.xyzw    vf24, vf05, vf31      nop
+    add.y       vf24, vf00, vf00      nop
+
+    mul.xyz     vf23, vf24, vf24      nop
+    addy.x      vf23, vf23, vf23y     nop
+    addz.x      vf23, vf23, vf23z     nop
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; Q has 1 / the length of the first one, and the root of the second one can begin
+    mulq.xyz    vf26, vf26, Q         rsqrt   Q, vf00w, vf23x
+
+    ; side, and 1 in y
+    mulax.xyzw  ACC, vf27, vf26x      nop
+    madday.xyzw ACC, vf28, vf26y      nop
+    maddaz.xyzw ACC, vf29, vf26z      nop
+    maddw.xyzw  vf26, vf30, vf00w     nop
+
+    addw.y      vf26, vf00, vf00w     nop
+
+    ; The corners. `msub` is the bottom left one, opposite to the second offset, which is the bottom right
+    adda.xyzw   ACC, vf00, vf01       nop
+    madd.xyzw   vf02, vf02, vf26      nop
+    madd.xyzw   vf04, vf04, vf26      nop
+    msub.xyzw   vf01, vf03, vf26      nop
+    madd.xyzw   vf03, vf03, vf26      nop
+
+    nop                               nop
+    nop                               nop
+
+    ; The same for the second billboard
+    mulq.xyz    vf24, vf24, Q         nop
+
+    mulax.xyzw  ACC, vf27, vf24x      nop
+    madday.xyzw ACC, vf28, vf24y      nop
+    maddaz.xyzw ACC, vf29, vf24z      nop
+    maddw.xyzw  vf24, vf30, vf00w     nop
+
+    addw.y      vf24, vf00, vf00w     nop
+
+    adda.xyzw   ACC, vf00, vf05       nop
+    madd.xyzw   vf06, vf06, vf24      nop
+    madd.xyzw   vf08, vf08, vf24      nop
+    msub[e].xyzw vf05, vf07, vf24     nop
+    madd.xyzw   vf07, vf07, vf24      nop
+
+; vcallms 0x150: the same for vf11 to vf18, with the sides in vf22 and vf20
+Rdr_BillboardUPEntry2:
+    sub.xyzw    vf22, vf11, vf31      nop
+    add.y       vf22, vf00, vf00      nop
+
+    mul.xyz     vf21, vf22, vf22      nop
+    addy.x      vf21, vf21, vf21y     nop
+    addz.x      vf21, vf21, vf21z     nop
+
+    nop                               rsqrt   Q, vf00w, vf21x
+
+    sub.xyzw    vf20, vf15, vf31      nop
+    add.y       vf20, vf00, vf00      nop
+
+    mul.xyz     vf19, vf20, vf20      nop
+    addy.x      vf19, vf19, vf19y     nop
+    addz.x      vf19, vf19, vf19z     nop
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; Q has 1 / the length of the first one, and the root of the second one can begin
+    mulq.xyz    vf22, vf22, Q         rsqrt   Q, vf00w, vf19x
+
+    ; side, and 1 in y
+    mulax.xyzw  ACC, vf27, vf22x      nop
+    madday.xyzw ACC, vf28, vf22y      nop
+    maddaz.xyzw ACC, vf29, vf22z      nop
+    maddw.xyzw  vf22, vf30, vf00w     nop
+
+    addw.y      vf22, vf00, vf00w     nop
+
+    ; The corners
+    adda.xyzw   ACC, vf00, vf11       nop
+    madd.xyzw   vf12, vf12, vf22      nop
+    madd.xyzw   vf14, vf14, vf22      nop
+    msub.xyzw   vf11, vf13, vf22      nop
+    madd.xyzw   vf13, vf13, vf22      nop
+
+    nop                               nop
+    nop                               nop
+
+    ; The same for the second billboard
+    mulq.xyz    vf20, vf20, Q         nop
+
+    mulax.xyzw  ACC, vf27, vf20x      nop
+    madday.xyzw ACC, vf28, vf20y      nop
+    maddaz.xyzw ACC, vf29, vf20z      nop
+    maddw.xyzw  vf20, vf30, vf00w     nop
+
+    addw.y      vf20, vf00, vf00w     nop
+
+    adda.xyzw   ACC, vf00, vf15       nop
+    madd.xyzw   vf16, vf16, vf20      nop
+    madd.xyzw   vf18, vf18, vf20      nop
+    msub[e].xyzw vf15, vf17, vf20     nop
+    madd.xyzw   vf17, vf17, vf20      nop
+
+; vcallms 0x2A0: billboards that face the camera, vf01 to vf08. Only two offsets are used, those to the two
+; top corners, and the bottom ones are opposite to them:
+;
+;     left    = offset 1 * matrix, in vf21
+;     right   = offset 2 * matrix, in vf22
+;     corners = place - right, place + left, place - left, place + right
+Rdr_BillboardSpriteEntry1:
+    mulax.xyzw  ACC, vf27, vf02x      nop
+    madday.xyzw ACC, vf28, vf02y      nop
+    maddz.xyzw  vf21, vf29, vf02z     nop
+
+    mulax.xyzw  ACC, vf27, vf03x      nop
+    madday.xyzw ACC, vf28, vf03y      nop
+    maddz.xyzw  vf22, vf29, vf03z     nop
+
+    nop                               nop
+    add.xyz     vf02, vf01, vf21      nop
+    sub.xyz     vf03, vf01, vf21      nop
+    add.xyz     vf04, vf01, vf22      nop
+    sub.xyz     vf01, vf01, vf22      nop
+
+    ; The same for the second billboard
+    mulax.xyzw  ACC, vf27, vf06x      nop
+    madday.xyzw ACC, vf28, vf06y      nop
+    maddz.xyzw  vf21, vf29, vf06z     nop
+
+    mulax.xyzw  ACC, vf27, vf07x      nop
+    madday.xyzw ACC, vf28, vf07y      nop
+    maddz.xyzw  vf22, vf29, vf07z     nop
+
+    nop                               nop
+    add.xyz     vf06, vf05, vf21      nop
+    sub.xyz     vf07, vf05, vf21      nop
+    add[e].xyz  vf08, vf05, vf22      nop
+    sub.xyz     vf05, vf05, vf22      nop
+
+; vcallms 0x350: the same for vf11 to vf18
+Rdr_BillboardSpriteEntry2:
+    mulax.xyzw  ACC, vf27, vf12x      nop
+    madday.xyzw ACC, vf28, vf12y      nop
+    maddz.xyzw  vf21, vf29, vf12z     nop
+
+    mulax.xyzw  ACC, vf27, vf13x      nop
+    madday.xyzw ACC, vf28, vf13y      nop
+    maddz.xyzw  vf22, vf29, vf13z     nop
+
+    nop                               nop
+    add.xyz     vf12, vf11, vf21      nop
+    sub.xyz     vf13, vf11, vf21      nop
+    add.xyz     vf14, vf11, vf22      nop
+    sub.xyz     vf11, vf11, vf22      nop
+
+    ; The same for the second billboard
+    mulax.xyzw  ACC, vf27, vf16x      nop
+    madday.xyzw ACC, vf28, vf16y      nop
+    maddz.xyzw  vf21, vf29, vf16z     nop
+
+    mulax.xyzw  ACC, vf27, vf17x      nop
+    madday.xyzw ACC, vf28, vf17y      nop
+    maddz.xyzw  vf22, vf29, vf17z     nop
+
+    nop                               nop
+    add.xyz     vf16, vf15, vf21      nop
+    sub.xyz     vf17, vf15, vf21      nop
+    add[e].xyz  vf18, vf15, vf22      nop
+    sub.xyz     vf15, vf15, vf22      nop
+
+; vcallms 0x400: does nothing. A `vcallms` waits for the program before it to end, and so the EE does not go
+; on before the last run, whose results it does not take
+Rdr_BillboardStall:
+    nop[e]                            nop
+    nop                               nop

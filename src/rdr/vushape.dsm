@@ -1,0 +1,2798 @@
+; vushape.dsm -- the programs of VU1, which draw all the models
+;
+; Rdr_VUShapeProg is a DMA chain that Dma_AddMicrocode() of rdr.c calls: a tag that returns, and the code,
+; which goes to address 0 of VU1. It is 1972 pairs, of the 2048 that fit. The names of the symbol, of the
+; file and of every label are of the prototype. (prototype name)
+;
+; How to read it: each line has the two instructions of a pair, which run together. The left one is for the
+; four numbers of a vector, and the right one for memory, integers, divisions and branches. The comment
+; beside them has the two parts in the same order. [e] ends the program after the pair that follows it, and
+; the pair after a branch always runs. The results come later. A vector takes four cycles, and a pair that
+; needs it sooner waits. Nothing waits for the flags that `fmand`, `fmor`, `fcand` and `fcor` read, which take
+; four, or for the Q of a division, which takes seven: a pair that comes sooner gets the one before. So the
+; work of several vertices is mixed, and a flag is read four lines after the instruction that it is about.
+;
+; A `mulax`, `madday`, `maddaz`, `maddw` is the product of a vertex and a matrix, and an instruction that
+; writes to vf00 is there for the flags. `mr32.z` copies the w of a vector to z. `ilw` and `isw` load and
+; store an integer, and the ++ of `lqi` and `sqi` moves the address on. `bal` calls and `jr` returns, and
+; `xgkick` sends a packet to the GS.
+;
+; The functions of strip.c unpack strips of vertices to one of three buffers in turns, and start the program
+; for them. Strip_Init() takes the addresses of the entries from here:
+;
+;     Rdr_ShapeEntry1 to 3        models whose back faces are left out
+;     Rdr_ShapeNBFEntry1 to 3     both sides: models, billboards, cloths, rdrfx.c
+;     Rdr_SkinEntry1 to 3         never used
+;     Rdr_SkinNBFEntry1 to 3      models with bones, both sides
+;     Rdr_ShadowEntry1 to 3       the volumes of shadows
+;     Rdr_Shape9CEntry1 to 3      never used: Rdr_Init() sets sRdr.no9CShp
+;     Rdr_Skin9CEntry1 to 3       models with bones that need no cut, in whole strips
+;
+; The first five draw one triangle after another, each in a packet of its own. A triangle that is wholly on
+; the screen takes the short way. One that crosses its edges goes to Sw_Scissor, one that crosses the near
+; plane to a Clip (Clip1 to Clip6), and one that is behind that plane is not drawn. Here the screen is all the
+; space of the GS, 2048 pixels to each side of the middle, past which a position does not fit in its 12 bits.
+; The picture is a small part of that, and the GS itself leaves out what is not in it.
+;
+; What a buffer has for those five, from its first quadword (the VIF puts the number of strips in ITOP):
+;     strips      one quadword for each. Its w is the number of vertices
+;     vertices    texture coordinate, position and color, for all the strips. Shadows have the position only
+;
+; The registers that the first five programs share:
+;     vi04        the strip that is being drawn
+;     vi05        the end of the strips
+;     vi11        the triangles that are left in the strip, with this one
+;     vi12        the first vertex of the triangle
+;     vi13, vi14  the last triangle that was drawn, and the one that is being filled in: TRIANGLE_0 and
+;                 TRIANGLE_1 of vustartframe.dsm. They change places at each triangle, so that the GS can
+;                 read one meanwhile. Nothing sets them after the start of the frame
+;     vf01-vf04   TRANSFORM, in the first two programs. The others do not load it, and use these to find the
+;                 side of the triangle
+;     vf08        near and -near: see ShapeEntry
+;     vf09        SCREEN. Its w is the limit of the test of the screen, and `clipw` compares x and y with it
+;     vf10, vf20, vf21    SCALE, EYE (in the first two programs) and SCISSOR
+;     vf11-vf13   the positions of the triangle
+;     vf14-vf16   its texture coordinates
+;     vf17-vf19   its colors
+;
+; A position times TRANSFORM has the depth from the camera in w, divided by DEPTH_SCALE of vu.h, and x and y
+; in pixels, times that w. The division by w leaves pixels from the middle of the screen, and 1 / w in z: the
+; farther, the smaller. The texture coordinates are divided by w too, for the GS, with a 1 in z that becomes
+; its q: the first two programs put it there, the VIF does it for whole strips (MASK_XYZ of strip.c), and
+; the coordinates of a skin come with it.
+;
+; Four branches go to Shape_ClipOrCull and Skin_ClipOrCull, which are more than 1024 pairs ahead: too far for
+; a branch. But an address goes around at the end of the memory of VU1, and the other way they are less than
+; 1024 pairs behind. That is why these four take VU1_SIZE away from the label.
+
+; The memory of VU1 for programs, in bytes
+    .equ VU1_SIZE, 0x4000
+
+; Its memory for data, in quadwords. Up to SCREEN it is sVUConst of vu.h, and from EYE to TRANSFORM sVUPL, or
+; sVUSK for shadows and skins. The two triangles that are sent to the GS are in the first 26
+    .equ POLYGON_A, 26                      ; seven vertices of three quadwords, for the cuts of Sw_Scissor
+    .equ POLYGON_B, 47                      ; the same again
+    .equ SECOND_TRIANGLE, 68                ; of Clip3
+    .equ SAVED, 77                          ; vi15, the next triangle of the program, vi04 and vi05
+    .equ SCISSOR, 78                        ; VU_CLIP_EDGE, twice, and VU_CLIP_NEAR
+    .equ SCREEN, 79                         ; VU_SCREEN_CENTER, twice, 1 / DEPTH_MAX, and VU_SCREEN_LIMIT
+    .equ EYE, 80                            ; the camera, in the space of the model
+    .equ SCALE, 81                          ; from x / z and y / z to pixels, and DEPTH_SCALE
+    .equ TRANSFORM, 82                      ; from the model to the GS, four rows
+    .equ SHADOW_FRONT, 82                   ; the colors of shadows, in the place of the matrix
+    .equ SHADOW_BACK, 83
+    .equ BUFFER_0, 86                       ; MODEL_BASE, and MODEL_OFFSET from each to the next
+    .equ BUFFER_1, 398
+    .equ BUFFER_2, 710
+
+; A vertex in a buffer, from the first one of the triangle, at vi12
+    .equ ST0, 0
+    .equ POS0, 1
+    .equ RGBA0, 2
+    .equ ST1, 3
+    .equ POS1, 4
+    .equ RGBA1, 5
+    .equ ST2, 6
+    .equ POS2, 7
+    .equ RGBA2, 8
+    .equ ST3, 9
+    .equ POS3, 10
+    .equ RGBA3, 11
+    .equ ST4, 12
+    .equ POS4, 13
+    .equ RGBA4, 14
+
+; A triangle for the GS, from its tag, at vi14: the three registers of each vertex
+    .equ GS_ST0, 1
+    .equ GS_RGBA0, 2
+    .equ GS_XYZ0, 3
+    .equ GS_ST1, 4
+    .equ GS_RGBA1, 5
+    .equ GS_XYZ1, 6
+    .equ GS_ST2, 7
+    .equ GS_RGBA2, 8
+    .equ GS_XYZ2, 9
+
+; The MAC flags: which numbers of the result are negative
+    .equ MAC_SIGN_W, 0x10
+    .equ MAC_SIGN_Z, 0x20
+    .equ MAC_SIGN_Y, 0x40
+    .equ MAC_SIGN_X, 0x80
+
+; The clip flags of the last three vertices. `fcand` gives 1 if any of the flags in the mask is set, and
+; `fcor` if all of those that are not in the mask are
+    .equ CLIP_ANY_XY, 0xf3cf
+    .equ CLIP_ALL_BUT_POS_X, 0xffefbe       ; x over the limit
+    .equ CLIP_ALL_BUT_NEG_X, 0xffdf7d       ; x under -limit
+    .equ CLIP_ALL_BUT_POS_Y, 0xffbefb       ; y over the limit
+    .equ CLIP_ALL_BUT_NEG_Y, 0xff7df7       ; y under -limit
+
+    .global Rdr_VUShapeProg
+
+; The entries, for Strip_Init()
+    .global Rdr_ShapeEntry1
+    .global Rdr_ShapeEntry1Cont
+    .global Rdr_ShapeEntry2
+    .global Rdr_ShapeEntry2Cont
+    .global Rdr_ShapeEntry3
+    .global Rdr_ShapeEntry3Cont
+    .global Rdr_ShapeNBFEntry1
+    .global Rdr_ShapeNBFEntry1Cont
+    .global Rdr_ShapeNBFEntry2
+    .global Rdr_ShapeNBFEntry2Cont
+    .global Rdr_ShapeNBFEntry3
+    .global Rdr_ShapeNBFEntry3Cont
+    .global Rdr_SkinEntry1
+    .global Rdr_SkinEntry1Cont
+    .global Rdr_SkinEntry2
+    .global Rdr_SkinEntry2Cont
+    .global Rdr_SkinEntry3
+    .global Rdr_SkinEntry3Cont
+    .global Rdr_SkinNBFEntry1
+    .global Rdr_SkinNBFEntry1Cont
+    .global Rdr_SkinNBFEntry2
+    .global Rdr_SkinNBFEntry2Cont
+    .global Rdr_SkinNBFEntry3
+    .global Rdr_SkinNBFEntry3Cont
+    .global Rdr_ShadowEntry1
+    .global Rdr_ShadowEntry1Cont
+    .global Rdr_ShadowEntry2
+    .global Rdr_ShadowEntry2Cont
+    .global Rdr_ShadowEntry3
+    .global Rdr_ShadowEntry3Cont
+    .global Rdr_Shape9CEntry1
+    .global Rdr_Shape9CEntry2
+    .global Rdr_Shape9CEntry3
+    .global Rdr_Skin9CEntry1
+    .global Rdr_Skin9CEntry2
+    .global Rdr_Skin9CEntry3
+
+    .section .vutext, "ax"
+    .align 4
+
+Rdr_VUShapeProg:
+    DMAret *
+    vifnop
+    MPG 0, *
+
+; Rdr_UnpkShape(): strips of triangles, and those that the camera sees from behind are left out. There are
+; three entries, one for each buffer, and each has another right after it for when the last strips were of
+; the same model and the constants are still in the registers
+Rdr_ShapeEntry1:
+    nop                               b       ShapeEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShapeEntry1Cont:
+    nop                               b       Shape_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShapeEntry2:
+    nop                               b       ShapeEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShapeEntry2Cont:
+    nop                               b       Shape_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShapeEntry3:
+    nop                               b       ShapeEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+Rdr_ShapeEntry3Cont:
+    nop                               b       Shape_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+ShapeEntry:
+    ; The next triangle, for the `jr` of Shape_ClipOrCull, which works for two programs. The linker puts the
+    ; address there, in pairs
+    nop                               iaddiu  vi01, vi00, Shape_NextTri
+    nop                               isw.y   vi01, SAVED(vi00)y
+
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               lq.xyzw vf21, SCISSOR(vi00)
+    nop                               lq.xyzw vf10, SCALE(vi00)
+
+    ; -near in x, y and z of vf08, to add to the depths, and +near in w (sic: see Shape_DrawTri)
+    mulz.w      vf08, vf00, vf09z     lq.xyzw vf20, EYE(vi00)
+    subz.x      vf08, vf00, vf09z     nop
+    subz.y      vf08, vf00, vf09z     b       Shape_GetPkt
+    sub.z       vf08, vf00, vf09      nop
+
+; After the last strip
+Shape_Exit:
+    nop[e]                            nop
+    nop                               nop
+
+; The number of strips is in ITOP. The vertices come after them
+Shape_GetPkt:
+    nop                               xitop   vi05
+    nop                               iadd    vi05, vi04, vi05
+    nop                               isubiu  vi12, vi05, 6
+
+; The next strip. The two steps of vi12, here and in Shape_NextTri, go past the last two vertices of the
+; strip before, which start no triangle
+Shape_StripLoop:
+    nop                               ilw.w   vi11, 0(vi04)w
+    nop                               ibeq    vi04, vi05, Shape_Exit
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               iaddiu  vi04, vi04, 1
+    nop                               isubiu  vi11, vi11, 1
+
+; The next triangle starts at the next vertex. A strip of n vertices has n - 2
+Shape_NextTri:
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, Shape_StripLoop
+
+; Draws up to three triangles, v0 v1 v2, v1 v2 v3 and v2 v3 v4, and then starts again at v3: only the new
+; vertex of each of the last two is worked on, while the triangle before is tested and stored. If one of
+; these two needs to be cut, Shape_DrawTri starts again with it.
+;
+; The model has the normal n of each triangle in the first of its vertices, where nothing else uses the
+; room: n.x and n.y are the z and w of its texture coordinate, and n.z is the w of its position.
+Shape_DrawTri:
+    addw.z      vf14, vf00, vf00w     lq.xyzw vf30, ST0(vi12)          ; 1 in z of st0 | n.x and n.y
+    addw.z      vf15, vf00, vf00w     lq.xyzw vf11, POS0(vi12)         ; 1 in z of st1 | v0
+    addw.z      vf16, vf00, vf00w     lq.xyzw vf12, POS1(vi12)         ; 1 in z of st2 | v1
+    addw.z      vf06, vf00, vf00w     lq.xyzw vf13, POS2(vi12)         ; 1 in z of st3 | v2
+    mulz.w      vf29, vf00, vf30z     lq.xyzw vf31, POS0(vi12)         ; n.x | n.z
+    sub.xyz     vf25, vf11, vf20      lq.xyzw vf17, RGBA0(vi12)        ; v0 - eye | color 0
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf18, RGBA1(vi12)        ; v0 * TRANSFORM | color 1
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf19, RGBA2(vi12)        ; | color 2
+    maddaz.xyzw ACC, vf03, vf11z      lq.xy   vf14, ST0(vi12)          ; | st0
+    maddw.xyzw  vf11, vf04, vf00w     lq.xy   vf15, ST1(vi12)          ; | st1
+    mulax.w     ACC, vf29, vf25x      lq.xy   vf16, ST2(vi12)          ; n . (v0 - eye) | st2
+    madday.w    ACC, vf30, vf25y      sq.xyzw vf17, GS_RGBA0(vi14)
+    maddz.w     vf00, vf31, vf25z     sq.xyzw vf18, GS_RGBA1(vi14)
+    mulax.xyzw  ACC, vf01, vf12x      div     Q, vf00w, vf11w          ; v1 * TRANSFORM | 1 / v0.w
+    madday.xyzw ACC, vf02, vf12y      sq.xyzw vf19, GS_RGBA2(vi14)
+    maddaz.xyzw ACC, vf03, vf12z      iaddiu  vi09, vi00, MAC_SIGN_W
+    maddw.xyzw  vf12, vf04, vf00w     fmand   vi08, vi09               ; | negative: it faces the eye
+    mulax.xyzw  ACC, vf01, vf13x      ibne    vi08, vi09, Shape_NextTri ; v2 * TRANSFORM | else leave it out
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf30, ST1(vi12)          ; | n.x and n.y of the second
+    maddaz.xyzw ACC, vf03, vf13z      lq.xyzw vf05, POS3(vi12)         ; | v3
+    maddw.xyzw  vf13, vf04, vf00w     div     Q, vf00w, vf12w          ; | 1 / v1.w
+    mulq.xyz    vf11, vf11, Q         iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z ; v0 / v0.w
+    mulq.xyz    vf14, vf14, Q         lq.xy   vf06, ST3(vi12)          ; st0 / v0.w | st3
+    mulz.w      vf29, vf00, vf30z     lq.xyzw vf07, RGBA3(vi12)        ; n.x of the second | color 3
+    addw.x      vf00, vf08, vf11w     lq.xyzw vf31, POS1(vi12)         ; v0.w - near | n.z of the second
+    addw.y      vf00, vf08, vf12w     nop                              ; v1.w - near
+    addw.z      vf00, vf08, vf13w     sq.xyzw vf14, GS_ST0(vi14)       ; v2.w - near
+    mulq.xyz    vf12, vf12, Q         div     Q, vf00w, vf13w          ; v1 / v1.w | 1 / v2.w
+    mulq.xyz    vf15, vf15, Q         fmor    vi08, vi00               ; st1 / v1.w | signs of v0.w - near
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08               ; v0 off the screen? | and of v1
+    add.xy      vf11, vf11, vf09      fmor    vi08, vi08               ; v0 + the middle | and of v2
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07         ; v1 off the screen? | only x, y and z
+    add.xy      vf12, vf12, vf09      sq.xyzw vf15, GS_ST1(vi14)       ; v1 + the middle
+    sub.xyz     vf25, vf05, vf20      ibne    vi08, vi00, Shape_ClipOrCull-VU1_SIZE ; v3 - eye | too near
+    mulq.xyz    vf13, vf13, Q         mr32.z  vf27, vf00               ; v2 / v2.w | 1 in z of st4
+    mulq.xyz    vf16, vf16, Q         lq.xyzw vf24, POS2(vi12)         ; st2 / v2.w | n.z of the third
+    ftoi4.xyz   vf11, vf11            lq.xyzw vf23, ST2(vi12)          ; to fixed point | n.x and n.y of it
+    ftoi4.xyz   vf12, vf12            lq.xyzw vf26, POS4(vi12)         ; | v4
+    clipw.xyz   vf13, vf09w           lq.xy   vf27, ST4(vi12)          ; v2 off the screen? | st4
+    add.xy      vf13, vf13, vf09      sq.xyzw vf16, GS_ST2(vi14)       ; v2 + the middle
+    mulax.w     ACC, vf29, vf25x      lq.xyzw vf28, RGBA4(vi12)        ; n . (v3 - eye) | color 4
+    madday.w    ACC, vf30, vf25y      nop
+    maddz.w     vf00, vf31, vf25z     fcand   vi01, CLIP_ANY_XY        ; | x, y of v0, v1, v2
+    mulax.xyzw  ACC, vf01, vf05x      nop                              ; v3 * TRANSFORM
+    madday.xyzw ACC, vf02, vf05y      ibne    vi01, vi00, Shape_Scissor ; | one is off
+    ftoi4.xyz   vf13, vf13            sq.xyz  vf11, GS_XYZ0(vi14)
+    maddaz.xyzw ACC, vf03, vf05z      fmand   vi08, vi09               ; | the second faces the eye
+    maddw.xyzw  vf05, vf04, vf00w     iadd    vi01, vi13, vi00         ; | exchange the triangles
+    mulz.w      vf22, vf00, vf23z     sq.xyz  vf12, GS_XYZ1(vi14)      ; n.x of the third
+    sub.xyz     vf25, vf26, vf20      sq.xyz  vf13, GS_XYZ2(vi14)      ; v4 - eye
+    nop                               iadd    vi13, vi14, vi00
+    nop                               div     Q, vf00w, vf05w          ; | 1 / v3.w
+    nop                               iadd    vi14, vi01, vi00
+    add.w       vf00, vf08, vf05      xgkick  vi13                     ; v3.w + near (sic) | draw v0 v1 v2
+
+    ; The second triangle, stored as v3 v1 v2. The near plane is tested with the wrong sign for v3 and for
+    ; v4: `add.w` takes the +near of vf08, so that one with a w from -near to near is not cut
+    mulax.xyzw  ACC, vf01, vf26x      isubiu  vi11, vi11, 1            ; v4 * TRANSFORM | one triangle less
+    madday.xyzw ACC, vf02, vf26y      iaddiu  vi12, vi12, 3
+    maddaz.xyzw ACC, vf03, vf26z      ibeq    vi11, vi00, Shape_StripLoop ; | end of the strip
+    maddw.xyzw  vf26, vf04, vf00w     fmand   vi01, vi09               ; | v3.w + near is negative
+    nop                               ibne    vi08, vi09, Shape_NextTri ; | it does not face the eye
+    mulq.xyz    vf05, vf05, Q         sq.xyz  vf12, GS_XYZ1(vi14)      ; v3 / v3.w
+    mulq.xyz    vf06, vf06, Q         sq.xyz  vf13, GS_XYZ2(vi14)      ; st3 / v3.w
+    mulax.w     ACC, vf22, vf25x      sq.xyzw vf16, GS_ST2(vi14)       ; n . (v4 - eye)
+    madday.w    ACC, vf23, vf25y      sq.xyzw vf15, GS_ST1(vi14)
+    clipw.xyz   vf05, vf09w           sq.xyzw vf18, GS_RGBA1(vi14)     ; v3 off the screen?
+    add.xy      vf05, vf05, vf09      sq.xyzw vf19, GS_RGBA2(vi14)     ; v3 + the middle
+    maddz.w     vf00, vf24, vf25z     sq.xyzw vf07, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf06, GS_ST0(vi14)
+    nop                               ibne    vi01, vi00, Shape_DrawTri ; | v3 is too near
+    ftoi4.xyz   vf05, vf05            fcand   vi01, CLIP_ANY_XY        ; to fixed point | x, y of v1, v2, v3
+    nop                               fmand   vi08, vi09               ; | the third faces the eye
+    nop                               ibne    vi01, vi00, Shape_DrawTri ; | one is off
+    nop                               iadd    vi01, vi13, vi00         ; | exchange the triangles
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    nop                               iadd    vi13, vi14, vi00
+    nop                               div     Q, vf00w, vf26w          ; | 1 / v4.w
+    nop                               iadd    vi14, vi01, vi00
+    add.w       vf00, vf08, vf26      xgkick  vi13                     ; v4.w + near (sic) | draw v3 v1 v2
+
+    ; The third triangle, stored as v4 v3 v2
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, Shape_StripLoop ; | end of the strip
+    nop                               fmand   vi01, vi09               ; | v4.w + near is negative
+    nop                               ibne    vi08, vi09, Shape_NextTri ; | it does not face the eye
+    mulq.xyz    vf26, vf26, Q         sq.xyz  vf05, GS_XYZ1(vi14)      ; v4 / v4.w
+    mulq.xyz    vf27, vf27, Q         sq.xyz  vf13, GS_XYZ2(vi14)      ; st4 / v4.w
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf06, GS_ST1(vi14)
+    clipw.xyz   vf26, vf09w           sq.xyzw vf07, GS_RGBA1(vi14)     ; v4 off the screen?
+    add.xy      vf26, vf26, vf09      sq.xyzw vf19, GS_RGBA2(vi14)     ; v4 + the middle
+    nop                               sq.xyzw vf28, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf27, GS_ST0(vi14)
+    nop                               ibne    vi01, vi00, Shape_DrawTri ; | v4 is too near
+    ftoi4.xyz   vf26, vf26            fcand   vi01, CLIP_ANY_XY        ; to fixed point | x, y of v2, v3, v4
+    nop                               nop
+    nop                               ibne    vi01, vi00, Shape_DrawTri ; | one is off
+    nop                               iadd    vi01, vi13, vi00         ; | exchange the triangles
+    nop                               sq.xyz  vf26, GS_XYZ0(vi14)
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       Shape_NextTri
+    nop                               xgkick  vi13                     ; | draw v4 v3 v2
+
+; A triangle that is partly off the screen. Its vertices go back to floating point, from the middle of the
+; screen, as Sw_Scissor takes them. vi01 is not 0 here
+Shape_Scissor:
+    itof4.xyz   vf11, vf11            nop
+    itof4.xyz   vf12, vf12            nop
+    itof4.xyz   vf13, vf13            nop
+    nop                               nop
+    sub.xy      vf11, vf11, vf09      nop
+    sub.xy      vf12, vf12, vf09      nop
+    sub.xy      vf13, vf13, vf09      nop
+    nop                               nop
+
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+    nop                               b       Shape_NextTri
+    nop                               nop
+
+; Rdr_UnpkShapeNBF(): the same without the tests of the side that the camera sees, so that both are drawn.
+; All the rest of it, instruction by instruction, is as in the program above. guess: NBF is for "no back
+; faces culled"
+Rdr_ShapeNBFEntry1:
+    nop                               b       ShapeNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShapeNBFEntry1Cont:
+    nop                               b       ShapeNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShapeNBFEntry2:
+    nop                               b       ShapeNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShapeNBFEntry2Cont:
+    nop                               b       ShapeNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShapeNBFEntry3:
+    nop                               b       ShapeNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+Rdr_ShapeNBFEntry3Cont:
+    nop                               b       ShapeNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+ShapeNBFEntry:
+    ; The next triangle, for Shape_ClipOrCull
+    nop                               iaddiu  vi01, vi00, ShapeNBF_NextTri
+    nop                               isw.y   vi01, SAVED(vi00)y
+
+    ; The constants. vf08 has the near plane, as above
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               lq.xyzw vf21, SCISSOR(vi00)
+    nop                               lq.xyzw vf10, SCALE(vi00)
+    mulz.w      vf08, vf00, vf09z     lq.xyzw vf20, EYE(vi00)
+    subz.x      vf08, vf00, vf09z     nop
+    subz.y      vf08, vf00, vf09z     b       ShapeNBF_GetPkt
+    sub.z       vf08, vf00, vf09      nop
+
+ShapeNBF_Exit:
+    nop[e]                            nop
+    nop                               nop
+
+ShapeNBF_GetPkt:
+    nop                               xitop   vi05
+    nop                               iadd    vi05, vi04, vi05
+    nop                               isubiu  vi12, vi05, 6
+
+ShapeNBF_StripLoop:
+    nop                               ilw.w   vi11, 0(vi04)w
+    nop                               ibeq    vi04, vi05, ShapeNBF_Exit
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               iaddiu  vi04, vi04, 1
+    nop                               isubiu  vi11, vi11, 1
+
+ShapeNBF_NextTri:
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, ShapeNBF_StripLoop
+
+; v0 v1 v2, and then v3 v1 v2 and v4 v3 v2: see Shape_DrawTri. The product with the normal of the triangle
+; is still made, and its sign goes to vi08, but nothing tests it
+ShapeNBF_DrawTri:
+    addw.z      vf14, vf00, vf00w     lq.xyzw vf30, ST0(vi12)
+    addw.z      vf15, vf00, vf00w     lq.xyzw vf11, POS0(vi12)
+    addw.z      vf16, vf00, vf00w     lq.xyzw vf12, POS1(vi12)
+    addw.z      vf06, vf00, vf00w     lq.xyzw vf13, POS2(vi12)
+    mulz.w      vf29, vf00, vf30z     lq.xyzw vf31, POS0(vi12)
+    sub.xyz     vf25, vf11, vf20      lq.xyzw vf17, RGBA0(vi12)
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf18, RGBA1(vi12)
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf19, RGBA2(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      lq.xy   vf14, ST0(vi12)
+    maddw.xyzw  vf11, vf04, vf00w     lq.xy   vf15, ST1(vi12)
+    mulax.w     ACC, vf29, vf25x      lq.xy   vf16, ST2(vi12)
+    madday.w    ACC, vf30, vf25y      sq.xyzw vf17, GS_RGBA0(vi14)
+    maddz.w     vf00, vf31, vf25z     sq.xyzw vf18, GS_RGBA1(vi14)
+    mulax.xyzw  ACC, vf01, vf12x      div     Q, vf00w, vf11w
+    madday.xyzw ACC, vf02, vf12y      sq.xyzw vf19, GS_RGBA2(vi14)
+    maddaz.xyzw ACC, vf03, vf12z      iaddiu  vi09, vi00, MAC_SIGN_W
+    maddw.xyzw  vf12, vf04, vf00w     fmand   vi08, vi09
+    mulax.xyzw  ACC, vf01, vf13x      nop
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf30, ST1(vi12)
+    maddaz.xyzw ACC, vf03, vf13z      lq.xyzw vf05, POS3(vi12)
+    maddw.xyzw  vf13, vf04, vf00w     div     Q, vf00w, vf12w
+    mulq.xyz    vf11, vf11, Q         iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z
+    mulq.xyz    vf14, vf14, Q         lq.xy   vf06, ST3(vi12)
+    mulz.w      vf29, vf00, vf30z     lq.xyzw vf07, RGBA3(vi12)
+    addw.x      vf00, vf08, vf11w     lq.xyzw vf31, POS1(vi12)
+    addw.y      vf00, vf08, vf12w     nop
+    addw.z      vf00, vf08, vf13w     sq.xyzw vf14, GS_ST0(vi14)
+    mulq.xyz    vf12, vf12, Q         div     Q, vf00w, vf13w
+    mulq.xyz    vf15, vf15, Q         fmor    vi08, vi00
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08
+    add.xy      vf11, vf11, vf09      fmor    vi08, vi08
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07
+    add.xy      vf12, vf12, vf09      sq.xyzw vf15, GS_ST1(vi14)
+    sub.xyz     vf25, vf05, vf20      ibne    vi08, vi00, Shape_ClipOrCull-VU1_SIZE
+    mulq.xyz    vf13, vf13, Q         mr32.z  vf27, vf00
+    mulq.xyz    vf16, vf16, Q         lq.xyzw vf24, POS2(vi12)
+    ftoi4.xyz   vf11, vf11            lq.xyzw vf23, ST2(vi12)
+    ftoi4.xyz   vf12, vf12            lq.xyzw vf26, POS4(vi12)
+    clipw.xyz   vf13, vf09w           lq.xy   vf27, ST4(vi12)
+    add.xy      vf13, vf13, vf09      sq.xyzw vf16, GS_ST2(vi14)
+    mulax.w     ACC, vf29, vf25x      lq.xyzw vf28, RGBA4(vi12)
+    madday.w    ACC, vf30, vf25y      nop
+    maddz.w     vf00, vf31, vf25z     fcand   vi01, CLIP_ANY_XY
+    mulax.xyzw  ACC, vf01, vf05x      nop
+    madday.xyzw ACC, vf02, vf05y      ibne    vi01, vi00, ShapeNBF_Scissor
+    ftoi4.xyz   vf13, vf13            sq.xyz  vf11, GS_XYZ0(vi14)
+    maddaz.xyzw ACC, vf03, vf05z      fmand   vi08, vi09
+    maddw.xyzw  vf05, vf04, vf00w     iadd    vi01, vi13, vi00
+    mulz.w      vf22, vf00, vf23z     sq.xyz  vf12, GS_XYZ1(vi14)
+    sub.xyz     vf25, vf26, vf20      sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               iadd    vi13, vi14, vi00
+    nop                               div     Q, vf00w, vf05w
+    nop                               iadd    vi14, vi01, vi00
+    add.w       vf00, vf08, vf05      xgkick  vi13
+
+    ; The second triangle, v3 v1 v2
+    mulax.xyzw  ACC, vf01, vf26x      isubiu  vi11, vi11, 1
+    madday.xyzw ACC, vf02, vf26y      iaddiu  vi12, vi12, 3
+    maddaz.xyzw ACC, vf03, vf26z      ibeq    vi11, vi00, ShapeNBF_StripLoop
+    maddw.xyzw  vf26, vf04, vf00w     fmand   vi01, vi09
+    nop                               nop
+    mulq.xyz    vf05, vf05, Q         sq.xyz  vf12, GS_XYZ1(vi14)
+    mulq.xyz    vf06, vf06, Q         sq.xyz  vf13, GS_XYZ2(vi14)
+    mulax.w     ACC, vf22, vf25x      sq.xyzw vf16, GS_ST2(vi14)
+    madday.w    ACC, vf23, vf25y      sq.xyzw vf15, GS_ST1(vi14)
+    clipw.xyz   vf05, vf09w           sq.xyzw vf18, GS_RGBA1(vi14)
+    add.xy      vf05, vf05, vf09      sq.xyzw vf19, GS_RGBA2(vi14)
+    maddz.w     vf00, vf24, vf25z     sq.xyzw vf07, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf06, GS_ST0(vi14)
+    nop                               ibne    vi01, vi00, ShapeNBF_DrawTri
+    ftoi4.xyz   vf05, vf05            fcand   vi01, CLIP_ANY_XY
+    nop                               fmand   vi08, vi09
+    nop                               ibne    vi01, vi00, ShapeNBF_DrawTri
+    nop                               iadd    vi01, vi13, vi00
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    nop                               iadd    vi13, vi14, vi00
+    nop                               div     Q, vf00w, vf26w
+    nop                               iadd    vi14, vi01, vi00
+    add.w       vf00, vf08, vf26      xgkick  vi13
+
+    ; The third triangle, v4 v3 v2
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, ShapeNBF_StripLoop
+    nop                               fmand   vi01, vi09
+    nop                               nop
+    mulq.xyz    vf26, vf26, Q         sq.xyz  vf05, GS_XYZ1(vi14)
+    mulq.xyz    vf27, vf27, Q         sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf06, GS_ST1(vi14)
+    clipw.xyz   vf26, vf09w           sq.xyzw vf07, GS_RGBA1(vi14)
+    add.xy      vf26, vf26, vf09      sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               sq.xyzw vf28, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf27, GS_ST0(vi14)
+    nop                               ibne    vi01, vi00, ShapeNBF_DrawTri
+    ftoi4.xyz   vf26, vf26            fcand   vi01, CLIP_ANY_XY
+    nop                               nop
+    nop                               ibne    vi01, vi00, ShapeNBF_DrawTri
+    nop                               iadd    vi01, vi13, vi00
+    nop                               sq.xyz  vf26, GS_XYZ0(vi14)
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       ShapeNBF_NextTri
+    nop                               xgkick  vi13
+
+; Partly off the screen: see Shape_Scissor
+ShapeNBF_Scissor:
+    itof4.xyz   vf11, vf11            nop
+    itof4.xyz   vf12, vf12            nop
+    itof4.xyz   vf13, vf13            nop
+    nop                               nop
+    sub.xy      vf11, vf11, vf09      nop
+    sub.xy      vf12, vf12, vf09      nop
+    sub.xy      vf13, vf13, vf09      nop
+    nop                               nop
+
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+    nop                               b       ShapeNBF_NextTri
+    nop                               nop
+
+; Rdr_UnpkSkin(), which is never called: strips of a skin, whose vertices VU0 has moved to the space of the
+; GS already (vuskin.vsm). What remains is to divide them
+Rdr_SkinEntry1:
+    nop                               b       SkinEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_SkinEntry1Cont:
+    nop                               b       Skin_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_SkinEntry2:
+    nop                               b       SkinEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_SkinEntry2Cont:
+    nop                               b       Skin_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_SkinEntry3:
+    nop                               b       SkinEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+Rdr_SkinEntry3Cont:
+    nop                               b       Skin_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+SkinEntry:
+    ; The next triangle, for Skin_ClipOrCull
+    nop                               iaddiu  vi01, vi00, Skin_NextTri
+    nop                               isw.y   vi01, SAVED(vi00)y
+
+    ; The constants. vf08 has the near plane, as in ShapeEntry
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+    nop                               lq.xyzw vf21, SCISSOR(vi00)
+    nop                               lq.xyzw vf10, SCALE(vi00)
+    mulz.w      vf08, vf00, vf09z     nop
+    subz.x      vf08, vf00, vf09z     nop
+    subz.y      vf08, vf00, vf09z     b       Skin_GetPkt
+    sub.z       vf08, vf00, vf09      nop
+
+; After the last strip
+Skin_Exit:
+    nop[e]                            nop
+    nop                               nop
+
+; The strips, and their number in ITOP
+Skin_GetPkt:
+    nop                               xitop   vi05
+    nop                               iadd    vi05, vi04, vi05
+    nop                               isubiu  vi12, vi05, 6
+
+; The next strip
+Skin_StripLoop:
+    nop                               ilw.w   vi11, 0(vi04)w
+    nop                               ibeq    vi04, vi05, Skin_Exit
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               iaddiu  vi04, vi04, 1
+    nop                               isubiu  vi11, vi11, 1
+
+; The next triangle
+Skin_NextTri:
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, Skin_StripLoop
+
+; As Shape_DrawTri: up to three triangles, v0 v1 v2, v3 v1 v2 and v3 v4 v2, before it starts again.
+;
+; The side that the camera sees is found here from the three vertices: the sign of v2 . (v1 x v0), whose z
+; is the depth, is which way they turn on the screen. It takes many of the instructions, and nothing uses
+; it: vi08 gets another value before any test, and vi10, the low half of the w of the texture coordinate, no
+; use at all. guess: that is what it was compared with, as in Shadow_DrawTri, and that the test was taken
+; out: without it, the next program is the same as this one
+Skin_DrawTri:
+    addw.z      vf05, vf00, vf00w     lq.xyzw vf11, POS0(vi12)         ; 1 in z of v3's copy | v0
+    addw.z      vf06, vf00, vf00w     lq.xyzw vf12, POS1(vi12)         ; 1 in z of v4's copy | v1
+    nop                               lq.xyzw vf13, POS2(vi12)         ; | v2
+    nop                               lq.xyzw vf14, ST0(vi12)          ; | st0, with 1 in z
+    nop                               div     Q, vf00w, vf11w          ; | 1 / v0.w
+    opmula.xyz  ACC, vf12, vf11       lq.xyzw vf15, ST1(vi12)          ; v1 x v0 | st1
+    opmsub.xyz  vf01, vf11, vf12      lq.xyzw vf16, ST2(vi12)          ; | st2
+    addy.x      vf02, vf00, vf13y     lq.xyzw vf17, RGBA0(vi12)        ; | color 0
+    addz.x      vf03, vf00, vf13z     lq.xyzw vf18, RGBA1(vi12)        ; | color 1
+    addw.z      vf11, vf00, vf00w     lq.xyzw vf19, RGBA2(vi12)        ; 1 in z of v0 | color 2
+    mula.x      ACC, vf13, vf01       mtir    vi10, vf14w              ; v2 . (v1 x v0) | (not used)
+    madday.x    ACC, vf02, vf01y      div     Q, vf00w, vf12w          ; | 1 / v1.w
+    maddz.x     vf04, vf03, vf01z     iaddiu  vi09, vi00, MAC_SIGN_X
+    addw.x      vf00, vf08, vf11w     sq.xyzw vf17, GS_RGBA0(vi14)     ; v0.w - near
+    addw.z      vf12, vf00, vf00w     sq.xyzw vf18, GS_RGBA1(vi14)     ; 1 in z of v1
+    addw.z      vf13, vf00, vf00w     sq.xyzw vf19, GS_RGBA2(vi14)     ; 1 in z of v2
+    mulq.xyz    vf11, vf11, Q         fmand   vi08, vi09               ; v0 / v0.w | (not used)
+    mulq.xyz    vf14, vf14, Q         fmor    vi06, vi00               ; st0 / v0.w | signs of v0.w - near
+    addw.y      vf00, vf08, vf12w     div     Q, vf00w, vf13w          ; v1.w - near | 1 / v2.w
+    addw.z      vf00, vf08, vf13w     nop                              ; v2.w - near
+    mulq.xyz    vf12, vf12, Q         iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z ; v1 / v1.w
+    mulq.xyz    vf15, vf15, Q         lq.xyzw vf22, POS1(vi12)         ; st1 / v1.w | v1 again
+    nop                               fmor    vi08, vi06               ; | and of v1
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08               ; v0 off the screen? | and of v2
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07         ; v1 off the screen? | only x, y and z
+    mulq.xyz    vf13, vf13, Q         lq.xyzw vf23, POS2(vi12)         ; v2 / v2.w | v2 again
+    mulq.xyz    vf16, vf16, Q         ibne    vi08, vi00, Skin_ClipOrCull-VU1_SIZE ; st2 / v2.w | too near
+    add.xy      vf11, vf11, vf09      sq.xyzw vf14, GS_ST0(vi14)       ; v0 + the middle
+    add.xy      vf12, vf12, vf09      sq.xyzw vf15, GS_ST1(vi14)       ; v1 + the middle
+    clipw.xyz   vf13, vf09w           lq.xyzw vf24, POS3(vi12)         ; v2 off the screen? | v3
+    add.xy      vf13, vf13, vf09      sq.xyzw vf16, GS_ST2(vi14)       ; v2 + the middle
+    ftoi4.xyz   vf11, vf11            lq.xyzw vf25, ST3(vi12)          ; to fixed point | st3
+    ftoi4.xyz   vf12, vf12            div     Q, vf00w, vf24w          ; | 1 / v3.w
+    add.xy      vf05, vf00, vf24      fcand   vi01, CLIP_ANY_XY        ; x, y of v3 | x, y of v0, v1, v2
+    ftoi4.xyz   vf13, vf13            lq.xyzw vf26, POS4(vi12)         ; | v4
+    opmula.xyz  ACC, vf23, vf22       ibne    vi01, vi00, Skin_Scissor ; v2 x v1 | one is off
+    opmsub.xyz  vf01, vf22, vf23      sq.xyz  vf11, GS_XYZ0(vi14)
+    addy.x      vf02, vf00, vf24y     sq.xyz  vf12, GS_XYZ1(vi14)
+    addz.x      vf03, vf00, vf24z     sq.xyz  vf13, GS_XYZ2(vi14)
+    mulq.xyz    vf05, vf05, Q         iadd    vi01, vi13, vi00         ; v3 / v3.w | exchange the triangles
+    mula.x      ACC, vf24, vf01       iadd    vi13, vi14, vi00         ; v3 . (v2 x v1)
+    madday.x    ACC, vf02, vf01y      iadd    vi14, vi01, vi00
+    maddz.x     vf04, vf03, vf01z     xgkick  vi13                     ; | draw v0 v1 v2
+
+    ; The second triangle, stored as v3 v1 v2
+    mulq.xyz    vf25, vf25, Q         isubiu  vi11, vi11, 1            ; st3 / v3.w | one triangle less
+    addw.x      vf00, vf08, vf24w     iaddiu  vi12, vi12, 3            ; v3.w - near
+    clipw.xyz   vf05, vf09w           ibeq    vi11, vi00, Skin_StripLoop ; v3 off the screen? | strip done
+    add.xy      vf05, vf05, vf09      fmand   vi08, vi09               ; v3 + the middle | (not used)
+    opmula.xyz  ACC, vf24, vf23       nop                              ; v3 x v2
+    opmsub.xyz  vf01, vf23, vf24      fmand   vi01, vi09               ; | v3.w - near is negative
+    addy.x      vf02, vf00, vf26y     ibne    vi01, vi00, Skin_DrawTri ; | v3 is too near
+    ftoi4.xyz   vf05, vf05            fcand   vi01, CLIP_ANY_XY        ; to fixed point | x, y of v1, v2, v3
+    addz.x      vf03, vf00, vf26z     ibne    vi01, vi00, Skin_DrawTri ; | one is off
+    nop                               div     Q, vf00w, vf26w          ; | 1 / v4.w
+    add.xy      vf06, vf26, vf00      lq.xyzw vf17, RGBA2(vi12)        ; x, y of v4 | color 3
+    nop                               sq.xyz  vf12, GS_XYZ1(vi14)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               sq.xyzw vf25, GS_ST0(vi14)
+    nop                               sq.xyzw vf15, GS_ST1(vi14)
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf17, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    mulq.xyz    vf06, vf06, Q         iadd    vi01, vi13, vi00         ; v4 / v4.w | exchange the triangles
+    mula.x      ACC, vf26, vf01       iadd    vi13, vi14, vi00         ; v4 . (v3 x v2)
+    madday.x    ACC, vf02, vf01y      iadd    vi14, vi01, vi00
+    maddz.x     vf04, vf03, vf01z     xgkick  vi13                     ; | draw v3 v1 v2
+
+    ; The third triangle, stored as v3 v4 v2
+    nop                               isubiu  vi11, vi11, 1
+    addw.x      vf00, vf08, vf26w     iaddiu  vi12, vi12, 3            ; v4.w - near
+    clipw.xyz   vf06, vf09w           ibeq    vi11, vi00, Skin_StripLoop ; v4 off the screen? | strip done
+    add.xy      vf06, vf06, vf09      fmand   vi08, vi09               ; v4 + the middle | (not used)
+    nop                               nop
+    nop                               fmand   vi01, vi09               ; | v4.w - near is negative
+    nop                               ibne    vi01, vi00, Skin_DrawTri ; | v4 is too near
+    ftoi4.xyz   vf06, vf06            fcand   vi01, CLIP_ANY_XY        ; to fixed point | x, y of v2, v3, v4
+    nop                               ibne    vi01, vi00, Skin_DrawTri ; | one is off
+    nop                               lq.xyzw vf15, ST2(vi12)          ; | st4
+    nop                               lq.xyzw vf18, RGBA2(vi12)        ; | color 4
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    mulq.xyz    vf15, vf15, Q         sq.xyzw vf25, GS_ST0(vi14)       ; st4 / v4.w
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf17, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    nop                               sq.xyz  vf06, GS_XYZ1(vi14)
+    nop                               sq.xyzw vf15, GS_ST1(vi14)
+    nop                               iadd    vi01, vi13, vi00         ; | exchange the triangles
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       Skin_NextTri
+    nop                               xgkick  vi13                     ; | draw v3 v4 v2
+
+; Partly off the screen: see Shape_Scissor
+Skin_Scissor:
+    itof4.xyz   vf11, vf11            nop
+    itof4.xyz   vf12, vf12            nop
+    itof4.xyz   vf13, vf13            nop
+    nop                               nop
+    sub.xy      vf11, vf11, vf09      nop
+    sub.xy      vf12, vf12, vf09      nop
+    sub.xy      vf13, vf13, vf09      nop
+    nop                               nop
+
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+    nop                               b       Skin_NextTri
+    nop                               nop
+
+; Rdr_UnpkSkinNBF(): the same program again, from the next label to the end of SkinNBF_Scissor. Only the
+; number that it saves is another
+Rdr_SkinNBFEntry1:
+    nop                               b       SkinNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_SkinNBFEntry1Cont:
+    nop                               b       SkinNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_SkinNBFEntry2:
+    nop                               b       SkinNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_SkinNBFEntry2Cont:
+    nop                               b       SkinNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_SkinNBFEntry3:
+    nop                               b       SkinNBFEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+Rdr_SkinNBFEntry3Cont:
+    nop                               b       SkinNBF_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+SkinNBFEntry:
+    ; The next triangle, for Skin_ClipOrCull
+    nop                               iaddiu  vi01, vi00, SkinNBF_NextTri
+    nop                               isw.y   vi01, SAVED(vi00)y
+
+    ; The constants. vf08 has the near plane, as in ShapeEntry
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+    nop                               lq.xyzw vf21, SCISSOR(vi00)
+    nop                               lq.xyzw vf10, SCALE(vi00)
+    mulz.w      vf08, vf00, vf09z     nop
+    subz.x      vf08, vf00, vf09z     nop
+    subz.y      vf08, vf00, vf09z     b       SkinNBF_GetPkt
+    sub.z       vf08, vf00, vf09      nop
+
+SkinNBF_Exit:
+    nop[e]                            nop
+    nop                               nop
+
+SkinNBF_GetPkt:
+    nop                               xitop   vi05
+    nop                               iadd    vi05, vi04, vi05
+    nop                               isubiu  vi12, vi05, 6
+
+SkinNBF_StripLoop:
+    nop                               ilw.w   vi11, 0(vi04)w
+    nop                               ibeq    vi04, vi05, SkinNBF_Exit
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               iaddiu  vi04, vi04, 1
+    nop                               isubiu  vi11, vi11, 1
+
+SkinNBF_NextTri:
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 3
+    nop                               ibeq    vi11, vi00, SkinNBF_StripLoop
+
+; v0 v1 v2, and then v3 v1 v2 and v3 v4 v2: see Skin_DrawTri
+SkinNBF_DrawTri:
+    addw.z      vf05, vf00, vf00w     lq.xyzw vf11, POS0(vi12)
+    addw.z      vf06, vf00, vf00w     lq.xyzw vf12, POS1(vi12)
+    nop                               lq.xyzw vf13, POS2(vi12)
+    nop                               lq.xyzw vf14, ST0(vi12)
+    nop                               div     Q, vf00w, vf11w
+    opmula.xyz  ACC, vf12, vf11       lq.xyzw vf15, ST1(vi12)
+    opmsub.xyz  vf01, vf11, vf12      lq.xyzw vf16, ST2(vi12)
+    addy.x      vf02, vf00, vf13y     lq.xyzw vf17, RGBA0(vi12)
+    addz.x      vf03, vf00, vf13z     lq.xyzw vf18, RGBA1(vi12)
+    addw.z      vf11, vf00, vf00w     lq.xyzw vf19, RGBA2(vi12)
+    mula.x      ACC, vf13, vf01       mtir    vi10, vf14w
+    madday.x    ACC, vf02, vf01y      div     Q, vf00w, vf12w
+    maddz.x     vf04, vf03, vf01z     iaddiu  vi09, vi00, MAC_SIGN_X
+    addw.x      vf00, vf08, vf11w     sq.xyzw vf17, GS_RGBA0(vi14)
+    addw.z      vf12, vf00, vf00w     sq.xyzw vf18, GS_RGBA1(vi14)
+    addw.z      vf13, vf00, vf00w     sq.xyzw vf19, GS_RGBA2(vi14)
+    mulq.xyz    vf11, vf11, Q         fmand   vi08, vi09
+    mulq.xyz    vf14, vf14, Q         fmor    vi06, vi00
+    addw.y      vf00, vf08, vf12w     div     Q, vf00w, vf13w
+    addw.z      vf00, vf08, vf13w     nop
+    mulq.xyz    vf12, vf12, Q         iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z
+    mulq.xyz    vf15, vf15, Q         lq.xyzw vf22, POS1(vi12)
+    nop                               fmor    vi08, vi06
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07
+    mulq.xyz    vf13, vf13, Q         lq.xyzw vf23, POS2(vi12)
+    mulq.xyz    vf16, vf16, Q         ibne    vi08, vi00, Skin_ClipOrCull-VU1_SIZE
+    add.xy      vf11, vf11, vf09      sq.xyzw vf14, GS_ST0(vi14)
+    add.xy      vf12, vf12, vf09      sq.xyzw vf15, GS_ST1(vi14)
+    clipw.xyz   vf13, vf09w           lq.xyzw vf24, POS3(vi12)
+    add.xy      vf13, vf13, vf09      sq.xyzw vf16, GS_ST2(vi14)
+    ftoi4.xyz   vf11, vf11            lq.xyzw vf25, ST3(vi12)
+    ftoi4.xyz   vf12, vf12            div     Q, vf00w, vf24w
+    add.xy      vf05, vf00, vf24      fcand   vi01, CLIP_ANY_XY
+    ftoi4.xyz   vf13, vf13            lq.xyzw vf26, POS4(vi12)
+    opmula.xyz  ACC, vf23, vf22       ibne    vi01, vi00, SkinNBF_Scissor
+    opmsub.xyz  vf01, vf22, vf23      sq.xyz  vf11, GS_XYZ0(vi14)
+    addy.x      vf02, vf00, vf24y     sq.xyz  vf12, GS_XYZ1(vi14)
+    addz.x      vf03, vf00, vf24z     sq.xyz  vf13, GS_XYZ2(vi14)
+    mulq.xyz    vf05, vf05, Q         iadd    vi01, vi13, vi00
+    mula.x      ACC, vf24, vf01       iadd    vi13, vi14, vi00
+    madday.x    ACC, vf02, vf01y      iadd    vi14, vi01, vi00
+    maddz.x     vf04, vf03, vf01z     xgkick  vi13
+
+    mulq.xyz    vf25, vf25, Q         isubiu  vi11, vi11, 1
+    addw.x      vf00, vf08, vf24w     iaddiu  vi12, vi12, 3
+    clipw.xyz   vf05, vf09w           ibeq    vi11, vi00, SkinNBF_StripLoop
+    add.xy      vf05, vf05, vf09      fmand   vi08, vi09
+    opmula.xyz  ACC, vf24, vf23       nop
+    opmsub.xyz  vf01, vf23, vf24      fmand   vi01, vi09
+    addy.x      vf02, vf00, vf26y     ibne    vi01, vi00, SkinNBF_DrawTri
+    ftoi4.xyz   vf05, vf05            fcand   vi01, CLIP_ANY_XY
+    addz.x      vf03, vf00, vf26z     ibne    vi01, vi00, SkinNBF_DrawTri
+    nop                               div     Q, vf00w, vf26w
+    add.xy      vf06, vf26, vf00      lq.xyzw vf17, RGBA2(vi12)
+    nop                               sq.xyz  vf12, GS_XYZ1(vi14)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               sq.xyzw vf25, GS_ST0(vi14)
+    nop                               sq.xyzw vf15, GS_ST1(vi14)
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf17, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    mulq.xyz    vf06, vf06, Q         iadd    vi01, vi13, vi00
+    mula.x      ACC, vf26, vf01       iadd    vi13, vi14, vi00
+    madday.x    ACC, vf02, vf01y      iadd    vi14, vi01, vi00
+    maddz.x     vf04, vf03, vf01z     xgkick  vi13
+
+    nop                               isubiu  vi11, vi11, 1
+    addw.x      vf00, vf08, vf26w     iaddiu  vi12, vi12, 3
+    clipw.xyz   vf06, vf09w           ibeq    vi11, vi00, SkinNBF_StripLoop
+    add.xy      vf06, vf06, vf09      fmand   vi08, vi09
+    nop                               nop
+    nop                               fmand   vi01, vi09
+    nop                               ibne    vi01, vi00, SkinNBF_DrawTri
+    ftoi4.xyz   vf06, vf06            fcand   vi01, CLIP_ANY_XY
+    nop                               ibne    vi01, vi00, SkinNBF_DrawTri
+    nop                               lq.xyzw vf15, ST2(vi12)
+    nop                               lq.xyzw vf18, RGBA2(vi12)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    mulq.xyz    vf15, vf15, Q         sq.xyzw vf25, GS_ST0(vi14)
+    nop                               sq.xyzw vf16, GS_ST2(vi14)
+    nop                               sq.xyzw vf17, GS_RGBA0(vi14)
+    nop                               sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               sq.xyz  vf05, GS_XYZ0(vi14)
+    nop                               sq.xyz  vf06, GS_XYZ1(vi14)
+    nop                               sq.xyzw vf15, GS_ST1(vi14)
+    nop                               iadd    vi01, vi13, vi00
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       SkinNBF_NextTri
+    nop                               xgkick  vi13
+
+SkinNBF_Scissor:
+    itof4.xyz   vf11, vf11            nop
+    itof4.xyz   vf12, vf12            nop
+    itof4.xyz   vf13, vf13            nop
+    nop                               nop
+    sub.xy      vf11, vf11, vf09      nop
+    sub.xy      vf12, vf12, vf09      nop
+    sub.xy      vf13, vf13, vf09      nop
+    nop                               nop
+
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+    nop                               b       SkinNBF_NextTri
+    nop                               nop
+
+; Rdr_UnpkShadow(): the volumes of shadows, whose vertices VU0 has moved to the space of the GS (vudsv.vsm).
+; They have no texture, and a color for each side: the front of a volume adds SHADOW_FRONT to the image of
+; the shadows, which is 8 in red, and the back adds SHADOW_BACK, which is 248 and takes 8 away, because the GS
+; lets the sum wrap around at 256 (GS_STATE_ADD_WRAP). That image has 5 bits for red, where 8 is 1, and
+; Rdr_GifModulateShadow() darkens the pixels that are not 0. guess: what is left in a pixel counts the volumes
+; that the surface there is inside of
+Rdr_ShadowEntry1:
+    nop                               b       ShadowEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShadowEntry1Cont:
+    nop                               b       Shadow_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_0
+
+Rdr_ShadowEntry2:
+    nop                               b       ShadowEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShadowEntry2Cont:
+    nop                               b       Shadow_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_1
+
+Rdr_ShadowEntry3:
+    nop                               b       ShadowEntry
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+Rdr_ShadowEntry3Cont:
+    nop                               b       Shadow_GetPkt
+    nop                               iaddiu  vi04, vi00, BUFFER_2
+
+ShadowEntry:
+    ; The next triangle, for Shadow_ClipOrCull
+    nop                               iaddiu  vi01, vi00, Shadow_NextTri
+    nop                               isw.y   vi01, SAVED(vi00)y
+
+    ; The constants. vf08 has the near plane, as in ShapeEntry
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+    nop                               lq.xyzw vf21, SCISSOR(vi00)
+    nop                               lq.xyzw vf10, SCALE(vi00)
+    mulz.w      vf08, vf00, vf09z     nop
+    subz.x      vf08, vf00, vf09z     nop
+    subz.y      vf08, vf00, vf09z     b       Shadow_GetPkt
+    sub.z       vf08, vf00, vf09      nop
+
+; After the last strip
+Shadow_Exit:
+    nop[e]                            nop
+    nop                               nop
+
+; The strips, and their number in ITOP. Here a vertex is only one quadword, its position: z is the depth,
+; and the low half of the w is for the test of the side
+Shadow_GetPkt:
+    nop                               xitop   vi05
+    nop                               iadd    vi05, vi04, vi05
+    nop                               isubiu  vi12, vi05, 2
+
+; The next strip
+Shadow_StripLoop:
+    nop                               ilw.w   vi11, 0(vi04)w
+    nop                               ibeq    vi04, vi05, Shadow_Exit
+    nop                               iaddiu  vi12, vi12, 1
+    nop                               iaddiu  vi04, vi04, 1
+    nop                               isubiu  vi11, vi11, 1
+
+; The next triangle
+Shadow_NextTri:
+    nop                               isubiu  vi11, vi11, 1
+    nop                               iaddiu  vi12, vi12, 1
+    nop                               ibeq    vi11, vi00, Shadow_StripLoop
+
+; One triangle at a time. The side that the camera sees is the sign of v2 . (v1 x v0), and from one triangle
+; of a strip to the next it changes, although the surface does not: the w of v0 has MAC_SIGN_X or 0,
+; whichever means that the triangle is seen from behind
+Shadow_DrawTri:
+    nop                               lq.xyzw vf11, 0(vi12)            ; | v0
+    nop                               lq.xyzw vf12, 1(vi12)            ; | v1
+    nop                               lq.xyzw vf13, 2(vi12)            ; | v2
+    nop                               lq.xyzw vf17, SHADOW_FRONT(vi00) ; | color 0
+    nop                               div     Q, vf00w, vf11z          ; | 1 / v0.z
+    opmula.xyz  ACC, vf12, vf11       lq.xyzw vf14, 0(vi12)            ; v1 x v0 | v0 again
+    opmsub.xyz  vf01, vf11, vf12      lq.xyzw vf15, 1(vi12)            ; | v1 again
+    addy.x      vf02, vf00, vf13y     lq.xyzw vf16, 2(vi12)            ; | v2 again
+    addz.x      vf03, vf00, vf13z     lq.xyzw vf18, SHADOW_FRONT(vi00) ; | color 1
+    addw.z      vf11, vf00, vf00w     lq.xyzw vf19, SHADOW_FRONT(vi00) ; 1 in z of v0 | color 2
+    mula.x      ACC, vf13, vf01       mtir    vi07, vf14w              ; v2 . (v1 x v0) | the sign of the back
+    madday.x    ACC, vf02, vf01y      div     Q, vf00w, vf15z          ; | 1 / v1.z
+    maddz.x     vf04, vf03, vf01z     iaddiu  vi09, vi00, MAC_SIGN_X
+    addz.x      vf00, vf08, vf14z     nop                              ; v0.z - near
+    addw.z      vf12, vf00, vf00w     nop                              ; 1 in z of v1
+    addw.z      vf13, vf00, vf00w     nop                              ; 1 in z of v2
+    mulq.xyz    vf11, vf11, Q         fmand   vi08, vi09               ; v0 / v0.z | the sign of the product
+    nop                               fmor    vi06, vi00               ; | signs of v0.z - near
+    addz.y      vf00, vf08, vf15z     div     Q, vf00w, vf16z          ; v1.z - near | 1 / v2.z
+    addz.z      vf00, vf08, vf16z     ibeq    vi08, vi07, Shadow_BF    ; v2.z - near | it is the back
+    mulq.xyz    vf12, vf12, Q         nop                              ; v1 / v1.z
+    nop                               iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z
+    nop                               fmor    vi08, vi06               ; | and of v1
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08               ; v0 off the screen? | and of v2
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07         ; v1 off the screen? | only x, y and z
+    mulq.xyz    vf13, vf13, Q         nop                              ; v2 / v2.z
+    nop                               ibne    vi08, vi00, Shadow_ClipOrCull ; | one is too near
+    add.xy      vf11, vf11, vf09      nop                              ; v0 + the middle
+    add.xy      vf12, vf12, vf09      nop                              ; v1 + the middle
+    clipw.xyz   vf13, vf09w           nop                              ; v2 off the screen?
+    add.xy      vf13, vf13, vf09      nop                              ; v2 + the middle
+    ftoi4.xyz   vf11, vf11            sq.xyzw vf17, GS_RGBA0(vi14)     ; to fixed point
+    ftoi4.xyz   vf12, vf12            sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               fcand   vi01, CLIP_ANY_XY        ; | x, y of v0, v1, v2
+    ftoi4.xyz   vf13, vf13            sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               ibne    vi01, vi00, Shadow_Scissor ; | one is off
+    nop                               sq.xyz  vf11, GS_XYZ0(vi14)
+    nop                               sq.xyz  vf12, GS_XYZ1(vi14)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               iadd    vi01, vi13, vi00         ; | exchange the triangles
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       Shadow_NextTri
+    nop                               xgkick  vi13                     ; | draw v0 v1 v2
+
+; The same for the back of a volume, with the other color
+Shadow_BF:
+    nop                               iaddiu  vi07, vi00, MAC_SIGN_X+MAC_SIGN_Y+MAC_SIGN_Z
+    nop                               fmor    vi08, vi06               ; | signs of v1.z - near too
+    clipw.xyz   vf11, vf09w           fmor    vi08, vi08               ; v0 off the screen? | and of v2
+    clipw.xyz   vf12, vf09w           iand    vi08, vi08, vi07         ; v1 off the screen? | only x, y and z
+    mulq.xyz    vf13, vf13, Q         lq.xyzw vf18, SHADOW_BACK(vi00)  ; v2 / v2.z
+    nop                               ibne    vi08, vi00, Shadow_ClipOrCull ; | one is too near
+    add.xy      vf11, vf11, vf09      lq.xyzw vf17, SHADOW_BACK(vi00)  ; v0 + the middle
+    add.xy      vf12, vf12, vf09      lq.xyzw vf19, SHADOW_BACK(vi00)  ; v1 + the middle
+    clipw.xyz   vf13, vf09w           nop                              ; v2 off the screen?
+    add.xy      vf13, vf13, vf09      nop                              ; v2 + the middle
+    ftoi4.xyz   vf11, vf11            sq.xyzw vf17, GS_RGBA0(vi14)     ; to fixed point
+    ftoi4.xyz   vf12, vf12            sq.xyzw vf18, GS_RGBA1(vi14)
+    nop                               fcand   vi01, CLIP_ANY_XY        ; | x, y of v0, v1, v2
+    ftoi4.xyz   vf13, vf13            sq.xyzw vf19, GS_RGBA2(vi14)
+    nop                               ibne    vi01, vi00, Shadow_Scissor ; | one is off
+    nop                               sq.xyz  vf11, GS_XYZ0(vi14)
+    nop                               sq.xyz  vf12, GS_XYZ1(vi14)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+    nop                               iadd    vi01, vi13, vi00         ; | exchange the triangles
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               b       Shadow_NextTri
+    nop                               xgkick  vi13                     ; | draw v0 v1 v2
+
+; Partly off the screen: see Shape_Scissor. The z of vf14 to vf16 is still the depth, but a shadow has no
+; texture
+Shadow_Scissor:
+    itof4.xyz   vf11, vf11            nop
+    itof4.xyz   vf12, vf12            nop
+    itof4.xyz   vf13, vf13            nop
+    nop                               nop
+    sub.xy      vf11, vf11, vf09      nop
+    sub.xy      vf12, vf12, vf09      nop
+    sub.xy      vf13, vf13, vf09      nop
+    nop                               nop
+
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+    nop                               b       Shadow_NextTri
+    nop                               nop
+
+; Rdr_UnpkShape9C(), which is never called, because sRdr.no9CShp is always set. The strips of a part of a
+; model, which the GS draws as one, with nothing cut or left out here. The first two vertices of each strip
+; must not draw a triangle, and have a bit for that in the w of the position, which the EE takes from pADC.
+;
+; The strip is in the buffer as the packet that goes to the GS, a tag and then a texture coordinate, a color
+; and a position for each vertex, and each buffer has its own copy of the program. The one for the first
+; strip of a model comes in here for the constants. For the next strips the EE does not say where to start
+; (Dma_AddItopContinue): VU1 goes on after the end of the program of the buffer before, and so each of the
+; three ends right before the next one
+Rdr_Shape9CEntry1:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_ShapeTripleBuff1
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+Rdr_Shape9CEntry2:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_ShapeTripleBuff2
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+Rdr_Shape9CEntry3:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_ShapeTripleBuff3
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+; After the third buffer, from where the EE goes on with the first
+BackToBuff1:
+    nop[e]                            nop
+    nop                               nop
+
+; ITOP is how far the last vertex is from the first one
+Rdr_ShapeTripleBuff1:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_0+1
+    nop                               iadd    vi11, vi12, vi01
+
+    ; The first vertex goes ahead of the loop. In the comments v is the vertex at vi12, and v1, v2 and v3
+    ; are the next ones
+    nop                               lq.xyzw vf11, 2(vi12)            ; | v
+    nop                               move.z  vf09, vf00               ; | vf09 = (middle of the screen, 0)
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop                              ; v * TRANSFORM
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)            ; | v1
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w          ; | 1 / v.w
+    nop                               move.xyzw vf13, vf12             ; | v, while vf12 takes v1
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)            ; v1 * TRANSFORM | st
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)            ; | v2
+    adda.xyz    ACC, vf09, vf00       nop                              ; middle +
+    maddq.xyz   vf14, vf13, Q         nop                              ; v / v.w
+    mulq.xyz    vf16, vf15, Q         nop                              ; st / v.w
+
+; A vertex every nine cycles: when one is stored, the next one is divided, and the one after it goes through
+; the matrix. The loop ends when vi12 is the last vertex, which this last turn stores
+vloop1:
+    nop                               div     Q, vf00w, vf12w          ; | 1 / v1.w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12             ; v2 * TRANSFORM | v1
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)            ; v to fixed point | st1
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)            ; | store st
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)           ; | v3
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)            ; middle + | store v
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, vloop1       ; v1 / v1.w | was v the last one?
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3            ; st1 / v1.w | v is v1 now
+
+    ; What the loop had begun is finished here, and so three more vertices are stored after the last one.
+    ; They are of no use: the tag does not count them. They still take room, and with more than 100 vertices
+    ; they would go past the end of the buffer, but no model has a part like that. (The third takes vf06 for
+    ; the middle of the screen, and nothing here sets vf06.)
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyz  vf14, 2(vi12)
+
+    ; Draw the strip
+    nop                               iaddiu  vi01, vi00, BUFFER_0
+    nop                               nop
+    nop                               nop
+    nop[e]                            xgkick  vi01
+    nop                               nop
+
+; As Rdr_ShapeTripleBuff1, with the second buffer
+Rdr_ShapeTripleBuff2:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_1+1
+    nop                               iadd    vi11, vi12, vi01
+
+    nop                               lq.xyzw vf11, 2(vi12)
+    nop                               move.z  vf09, vf00
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)
+    adda.xyz    ACC, vf09, vf00       nop
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         nop
+
+vloop2:
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, vloop2
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyz  vf14, 2(vi12)
+
+    nop                               iaddiu  vi01, vi00, BUFFER_1
+    nop                               nop
+    nop                               nop
+    nop[e]                            xgkick  vi01
+    nop                               nop
+
+; As Rdr_ShapeTripleBuff1, with the third buffer. At the end it goes back, to stop before the first
+Rdr_ShapeTripleBuff3:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_2+1
+    nop                               iadd    vi11, vi12, vi01
+
+    nop                               lq.xyzw vf11, 2(vi12)
+    nop                               move.z  vf09, vf00
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)
+    adda.xyz    ACC, vf09, vf00       nop
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         nop
+
+vloop3:
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, vloop3
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyzw vf14, 2(vi12)
+
+    nop                               iaddiu  vi01, vi00, BUFFER_2
+    nop                               nop
+    nop                               b       BackToBuff1
+    nop                               xgkick  vi01
+
+; Rdr_UnpkSkin9C(): the strips of a part of a skin, as one. All of it is the same as Rdr_UnpkShape9C() has
+; above, again with three copies. The matrix of a skin does not move x or y. It takes the depth from z to w,
+; because the w that VU0 left has the bit of pADC now, and z gets the 1 that the division needs
+Rdr_Skin9CEntry1:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_SkinTripleBuff1
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+Rdr_Skin9CEntry2:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_SkinTripleBuff2
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+Rdr_Skin9CEntry3:
+    nop                               lq.xyzw vf01, TRANSFORM(vi00)
+    nop                               lq.xyzw vf02, TRANSFORM+1(vi00)
+    nop                               lq.xyzw vf03, TRANSFORM+2(vi00)
+    nop                               lq.xyzw vf04, TRANSFORM+3(vi00)
+    nop                               b       Rdr_SkinTripleBuff3
+    nop                               lq.xyzw vf09, SCREEN(vi00)
+
+; After the third buffer
+SkBackToBuff1:
+    nop[e]                            nop
+    nop                               nop
+
+; With the first buffer: see Rdr_ShapeTripleBuff1
+Rdr_SkinTripleBuff1:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_0+1
+    nop                               iadd    vi11, vi12, vi01
+
+    nop                               lq.xyzw vf11, 2(vi12)
+    nop                               move.z  vf09, vf00
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)
+    adda.xyz    ACC, vf09, vf00       nop
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         nop
+
+skvloop1:
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, skvloop1
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyz  vf14, 2(vi12)
+
+    nop                               iaddiu  vi01, vi00, BUFFER_0
+    nop                               nop
+    nop                               nop
+    nop[e]                            xgkick  vi01
+    nop                               nop
+
+; With the second buffer
+Rdr_SkinTripleBuff2:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_1+1
+    nop                               iadd    vi11, vi12, vi01
+
+    nop                               lq.xyzw vf11, 2(vi12)
+    nop                               move.z  vf09, vf00
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)
+    adda.xyz    ACC, vf09, vf00       nop
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         nop
+
+skvloop2:
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, skvloop2
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyz  vf14, 2(vi12)
+
+    nop                               iaddiu  vi01, vi00, BUFFER_1
+    nop                               nop
+    nop                               nop
+    nop[e]                            xgkick  vi01
+    nop                               nop
+
+; With the third buffer
+Rdr_SkinTripleBuff3:
+    nop                               xitop   vi01
+    nop                               iaddiu  vi12, vi00, BUFFER_2+1
+    nop                               iadd    vi11, vi12, vi01
+
+    nop                               lq.xyzw vf11, 2(vi12)
+    nop                               move.z  vf09, vf00
+    nop                               nop
+    nop                               nop
+    mulax.xyzw  ACC, vf01, vf11x      nop
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 5(vi12)
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf15, 0(vi12)
+    madday.xyzw ACC, vf02, vf11y      nop
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 8(vi12)
+    adda.xyz    ACC, vf09, vf00       nop
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         nop
+
+skvloop3:
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     lq.xyzw vf11, 11(vi12)
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         ibne    vi12, vi11, skvloop3
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    mulax.xyzw  ACC, vf01, vf11x      move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    madday.xyzw ACC, vf02, vf11y      sq.xyzw vf16, 0(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    adda.xyz    ACC, vf09, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               div     Q, vf00w, vf12w
+    nop                               move.xyzw vf13, vf12
+    ftoi4.xyz   vf14, vf14            lq.xyzw vf15, 3(vi12)
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               nop
+    nop                               nop
+    adda.xyz    ACC, vf06, vf00       sq.xyz  vf14, 2(vi12)
+    maddq.xyz   vf14, vf13, Q         nop
+    mulq.xyz    vf16, vf15, Q         iaddiu  vi12, vi12, 3
+
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyzw vf16, 0(vi12)
+    nop                               sq.xyzw vf14, 2(vi12)
+
+    nop                               iaddiu  vi01, vi00, BUFFER_2
+    nop                               nop
+    nop                               b       SkBackToBuff1
+    nop                               xgkick  vi01
+
+; Cuts the triangle in vf11 to vf19 by the four sides of the screen, VU_CLIP_EDGE pixels from its middle,
+; and draws what is left. Returns to vi15; vi04, vi05 and vi15 are saved for that.
+;
+;     vi01        0 if the clip flags are not those of this triangle
+;     vf11-vf13   the positions: x and y in pixels from the middle of the screen, z as the GS wants it
+;     vf14-vf16   the texture coordinates, divided by the depth
+;     vf17-vf19   the colors, as integers
+Sw_Scissor:
+    nop                               isw.x   vi15, SAVED(vi00)x
+    nop                               isw.z   vi04, SAVED(vi00)z
+    nop                               isw.w   vi05, SAVED(vi00)w
+
+    ; If the three vertices are off the same side, nothing is left
+    nop                               ibeq    vi01, vi00, Do_Scissor   ; | the flags are not of use
+    nop                               nop
+
+    nop                               fcor    vi01, CLIP_ALL_BUT_POS_X ; | all of them over x
+    nop                               ibne    vi01, vi00, Done
+    nop                               nop
+    nop                               fcor    vi01, CLIP_ALL_BUT_NEG_X ; | all under -x
+    nop                               ibne    vi01, vi00, Done
+    nop                               nop
+    nop                               fcor    vi01, CLIP_ALL_BUT_POS_Y ; | all over y
+    nop                               ibne    vi01, vi00, Done
+    nop                               nop
+    nop                               fcor    vi01, CLIP_ALL_BUT_NEG_Y ; | all under -y
+    nop                               ibne    vi01, vi00, Done
+    nop                               nop
+
+; The polygon goes to memory, three quadwords for each vertex: position, texture coordinate and color. Each
+; side is cut from one of two places to the other, by the routines below: vi08 is where the vertices are,
+; vi06 how many, vi09 where the new ones go, and vi07 comes back with how many they are
+Do_Scissor:
+    nop                               iaddiu  vi08, vi00, POLYGON_A
+    nop                               iaddiu  vi09, vi00, POLYGON_B
+
+    nop                               sqi.xyzw vf11, (vi08++)
+    nop                               sqi.xyzw vf14, (vi08++)
+    nop                               sqi.xyzw vf17, (vi08++)
+    nop                               sqi.xyzw vf12, (vi08++)
+    nop                               sqi.xyzw vf15, (vi08++)
+    nop                               sqi.xyzw vf18, (vi08++)
+    nop                               sqi.xyzw vf13, (vi08++)
+    nop                               sqi.xyzw vf16, (vi08++)
+    nop                               sqi.xyzw vf19, (vi08++)
+
+    nop                               iaddiu  vi08, vi00, POLYGON_A
+
+    ; x under VU_CLIP_EDGE
+    nop                               iaddiu  vi06, vi00, 3
+    nop                               iaddiu  vi07, vi00, 0
+
+    add.x       vf24, vf00, vf21      nop
+    nop                               bal     vi15, XClip
+    nop                               nop
+
+    nop                               isubiu  vi06, vi07, 2
+    nop                               nop
+    nop                               iblez   vi06, Done
+    nop                               nop
+
+    ; x over -VU_CLIP_EDGE
+    nop                               iaddiu  vi09, vi00, POLYGON_A
+    nop                               iaddiu  vi08, vi00, POLYGON_B
+
+    nop                               iadd    vi06, vi00, vi07
+    nop                               iaddiu  vi07, vi00, 0
+
+    sub.x       vf24, vf00, vf21      nop
+    nop                               bal     vi15, XNegClip
+    nop                               nop
+
+    nop                               isubiu  vi06, vi07, 2
+    nop                               nop
+    nop                               iblez   vi06, Done
+    nop                               nop
+
+    ; y under VU_CLIP_EDGE
+    nop                               iaddiu  vi08, vi00, POLYGON_A
+    nop                               iaddiu  vi09, vi00, POLYGON_B
+
+    nop                               iadd    vi06, vi00, vi07
+    nop                               iaddiu  vi07, vi00, 0
+
+    add.y       vf24, vf00, vf21      nop
+    nop                               bal     vi15, YClip
+    nop                               nop
+
+    nop                               isubiu  vi06, vi07, 2
+    nop                               nop
+    nop                               iblez   vi06, Done
+    nop                               nop
+
+    ; y over -VU_CLIP_EDGE
+    nop                               iaddiu  vi09, vi00, POLYGON_A
+    nop                               iaddiu  vi08, vi00, POLYGON_B
+
+    nop                               iadd    vi06, vi00, vi07
+    nop                               iaddiu  vi07, vi00, 0
+
+    sub.y       vf24, vf00, vf21      nop
+    nop                               bal     vi15, YNegClip
+    nop                               nop
+
+    nop                               isubiu  vi06, vi07, 2
+    nop                               nop
+    nop                               iblez   vi06, Done
+    nop                               nop
+
+    ; Draws the polygon, which is back in POLYGON_A, as triangles that all have its first vertex
+    nop                               iadd    vi08, vi00, vi09
+    nop                               lqi.xyzw vf11, (vi09++)
+    nop                               lqi.xyzw vf14, (vi09++)
+    nop                               lqi.xyzw vf17, (vi09++)
+    nop                               lqi.xyzw vf12, (vi09++)
+    nop                               lqi.xyzw vf15, (vi09++)
+    nop                               lqi.xyzw vf18, (vi09++)
+    nop                               lq.xyzw vf13, 0(vi09)
+    nop                               lq.xyzw vf16, 1(vi09)
+    nop                               lq.xyzw vf19, 2(vi09)
+
+    nop                               bal     vi15, KickTri
+    nop                               nop
+
+    ; A triangle for each vertex after the third
+    nop                               isubiu  vi07, vi07, 3
+    nop                               nop
+    nop                               iblez   vi07, Done
+    nop                               nop
+
+FanLoop:
+    nop                               lq.xyzw vf11, 0(vi08)
+    nop                               lq.xyzw vf14, 1(vi08)
+    nop                               lq.xyzw vf17, 2(vi08)
+    nop                               lqi.xyzw vf12, (vi09++)
+    nop                               lqi.xyzw vf15, (vi09++)
+    nop                               lqi.xyzw vf18, (vi09++)
+    nop                               lq.xyzw vf13, 0(vi09)
+    nop                               lq.xyzw vf16, 1(vi09)
+    nop                               lq.xyzw vf19, 2(vi09)
+    nop                               nop
+    nop                               nop
+
+    nop                               bal     vi15, KickTri
+    nop                               nop
+
+    nop                               isubiu  vi07, vi07, 1
+    nop                               nop
+    nop                               ibgtz   vi07, FanLoop
+    nop                               nop
+
+; Nothing is left, or all of it is drawn
+Done:
+    nop                               ilw.x   vi15, SAVED(vi00)x
+    nop                               ilw.z   vi04, SAVED(vi00)z
+    nop                               ilw.w   vi05, SAVED(vi00)w
+    nop                               nop
+    nop                               jr      vi15
+    nop                               nop
+
+; Cuts a polygon by the side at x = vf24.x, and keeps what has a greater x. This routine and the next three
+; are the same but for the coordinate and the sense of the test.
+;
+; Goes around the edges, from the vertex before, vf11 to vf13, to this one, vf14 to vf16 (position, texture
+; coordinate and color), beginning with the last vertex as the one before the first:
+;
+;     both inside         this vertex goes to the new polygon
+;     only this one is    the point where the edge crosses the side, and then this vertex
+;     only the other is   the point where the edge crosses the side
+;     none is             nothing
+XNegClip:
+    nop                               iadd    vi04, vi00, vi08         ; | the next vertex to read
+    nop                               iadd    vi05, vi00, vi09         ; | where the new ones go
+
+    ; vi03 = the last vertex
+    nop                               iadd    vi03, vi00, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               isubiu  vi03, vi03, 3
+    nop                               iadd    vi03, vi03, vi04
+
+    nop                               lq.xyzw vf11, 0(vi03)
+    nop                               lq.xyzw vf12, 1(vi03)
+    nop                               lq.xyzw vf13, 2(vi03)
+    nop                               nop
+
+    ; From here on vi03 follows vi04: when a turn ends, it reads the vertex before
+    nop                               iadd    vi03, vi00, vi04
+
+XNegClipLoop:
+    nop                               lqi.xyzw vf14, (vi04++)
+    nop                               lqi.xyzw vf15, (vi04++)
+    nop                               lqi.xyzw vf16, (vi04++)
+
+    ; vi10 has 1 if the vertex before is out
+    sub.x       vf25, vf24, vf11      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_X
+    nop                               iaddiu  vi10, vi00, 0
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibeq    vi01, vi02, XNegInside
+    nop                               nop
+    nop                               iaddiu  vi10, vi00, 1
+
+XNegInside:
+    ; and 2 more if this one is
+    sub.x       vf26, vf24, vf14      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_X
+    nop                               nop
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibeq    vi01, vi02, XNegInside2
+    nop                               nop
+    nop                               iaddiu  vi10, vi10, 2
+
+XNegInside2:
+    ; Both out: nothing goes
+    nop                               iaddiu  vi02, vi00, 3
+    nop                               nop
+    nop                               ibeq    vi10, vi02, XNegCase2
+    nop                               nop
+
+    ; Both in: this vertex goes
+    nop                               ibne    vi10, vi00, XNegNotBothIn
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               b       XNegCase2
+    nop                               nop
+
+; One is in and the other out: vf11 to vf13 = the point where the edge crosses the side
+XNegNotBothIn:
+    sub.x       vf25, vf24, vf11      nop                              ; side - before
+    sub.xyz     vf26, vf11, vf14      nop                              ; before - this
+    itof0.xyzw  vf13, vf13            nop                              ; the colors, with a fraction
+    itof0.xyzw  vf28, vf16            nop
+    nop                               nop
+    nop                               div     Q, vf25x, vf26x
+    nop                               waitq
+
+    ; before + (before - this) * (side - before) / (before - this)
+    mulq.xyz    vf26, vf26, Q         nop
+    sub.xyz     vf27, vf12, vf15      nop
+    sub.xyzw    vf29, vf13, vf28      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf27, vf27, Q         nop
+    mulq.xyzw   vf29, vf29, Q         nop
+
+    add.xyz     vf11, vf11, vf26      nop
+    nop                               nop
+    add.xyz     vf12, vf12, vf27      nop
+    add.xyzw    vf13, vf13, vf29      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    ftoi0.xyzw  vf13, vf13            nop
+    nop                               nop
+
+    nop                               sqi.xyzw vf11, (vi05++)
+    nop                               sqi.xyzw vf12, (vi05++)
+    nop                               sqi.xyzw vf13, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    ; If this vertex is the one that is in, it goes too
+    nop                               iaddiu  vi02, vi00, 2
+    nop                               nop
+    nop                               ibeq    vi10, vi02, XNegCase2
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               nop
+
+; This vertex is the one before for the next turn
+XNegCase2:
+    nop                               lqi.xyzw vf11, (vi03++)
+    nop                               lqi.xyzw vf12, (vi03++)
+    nop                               lqi.xyzw vf13, (vi03++)
+
+    nop                               isubiu  vi06, vi06, 1
+    nop                               nop
+    nop                               ibne    vi06, vi00, XNegClipLoop
+    nop                               nop
+
+XNegClipReturn:
+    nop                               jr      vi15
+    nop                               nop
+
+; Cuts a polygon by the side at x = vf24.x, and keeps what has a smaller x: see XNegClip. Here the vertex is
+; in if the difference is not negative
+XClip:
+    nop                               iadd    vi04, vi00, vi08
+    nop                               iadd    vi05, vi00, vi09
+
+    nop                               iadd    vi03, vi00, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               isubiu  vi03, vi03, 3
+    nop                               iadd    vi03, vi03, vi04
+
+    nop                               lq.xyzw vf11, 0(vi03)
+    nop                               lq.xyzw vf12, 1(vi03)
+    nop                               lq.xyzw vf13, 2(vi03)
+    nop                               nop
+
+    nop                               iadd    vi03, vi00, vi04
+
+XClipLoop:
+    nop                               lqi.xyzw vf14, (vi04++)
+    nop                               lqi.xyzw vf15, (vi04++)
+    nop                               lqi.xyzw vf16, (vi04++)
+
+    sub.x       vf25, vf24, vf11      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_X
+    nop                               iaddiu  vi10, vi00, 0
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibne    vi01, vi02, XInside
+    nop                               nop
+    nop                               iaddiu  vi10, vi00, 1
+
+XInside:
+    sub.x       vf26, vf24, vf14      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_X
+    nop                               nop
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibne    vi01, vi02, XInside2
+    nop                               nop
+    nop                               iaddiu  vi10, vi10, 2
+
+XInside2:
+    nop                               iaddiu  vi02, vi00, 3
+    nop                               nop
+    nop                               ibeq    vi10, vi02, XCase2
+    nop                               nop
+
+    nop                               ibne    vi10, vi00, XNotBothIn
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               b       XCase2
+    nop                               nop
+
+XNotBothIn:
+    sub.x       vf25, vf24, vf11      nop
+    sub.xyz     vf26, vf11, vf14      nop
+    itof0.xyzw  vf13, vf13            nop
+    itof0.xyzw  vf28, vf16            nop
+    nop                               nop
+    nop                               div     Q, vf25x, vf26x
+    nop                               waitq
+
+    mulq.xyz    vf26, vf26, Q         nop
+    sub.xyz     vf27, vf12, vf15      nop
+    sub.xyzw    vf29, vf13, vf28      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf27, vf27, Q         nop
+    mulq.xyzw   vf29, vf29, Q         nop
+
+    add.xyz     vf11, vf11, vf26      nop
+    nop                               nop
+    add.xyz     vf12, vf12, vf27      nop
+    add.xyzw    vf13, vf13, vf29      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    ftoi0.xyzw  vf13, vf13            nop
+    nop                               nop
+
+    nop                               sqi.xyzw vf11, (vi05++)
+    nop                               sqi.xyzw vf12, (vi05++)
+    nop                               sqi.xyzw vf13, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               iaddiu  vi02, vi00, 2
+    nop                               nop
+    nop                               ibeq    vi10, vi02, XCase2
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               nop
+
+XCase2:
+    nop                               lqi.xyzw vf11, (vi03++)
+    nop                               lqi.xyzw vf12, (vi03++)
+    nop                               lqi.xyzw vf13, (vi03++)
+
+    nop                               isubiu  vi06, vi06, 1
+    nop                               nop
+    nop                               ibne    vi06, vi00, XClipLoop
+    nop                               nop
+
+XClipReturn:
+    nop                               jr      vi15
+    nop                               nop
+
+; Cuts a polygon by the side at y = vf24.y, and keeps what has a greater y: see XNegClip
+YNegClip:
+    nop                               iadd    vi04, vi00, vi08
+    nop                               iadd    vi05, vi00, vi09
+
+    nop                               iadd    vi03, vi00, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               isubiu  vi03, vi03, 3
+    nop                               iadd    vi03, vi03, vi04
+
+    nop                               lq.xyzw vf11, 0(vi03)
+    nop                               lq.xyzw vf12, 1(vi03)
+    nop                               lq.xyzw vf13, 2(vi03)
+    nop                               nop
+
+    nop                               iadd    vi03, vi00, vi04
+
+YNegClipLoop:
+    nop                               lqi.xyzw vf14, (vi04++)
+    nop                               lqi.xyzw vf15, (vi04++)
+    nop                               lqi.xyzw vf16, (vi04++)
+
+    sub.y       vf25, vf24, vf11      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_Y
+    nop                               iaddiu  vi10, vi00, 0
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibeq    vi01, vi02, YNegInside
+    nop                               nop
+    nop                               iaddiu  vi10, vi00, 1
+
+YNegInside:
+    sub.y       vf26, vf24, vf14      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_Y
+    nop                               nop
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibeq    vi01, vi02, YNegInside2
+    nop                               nop
+    nop                               iaddiu  vi10, vi10, 2
+
+YNegInside2:
+    nop                               iaddiu  vi02, vi00, 3
+    nop                               nop
+    nop                               ibeq    vi10, vi02, YNegCase2
+    nop                               nop
+
+    nop                               ibne    vi10, vi00, YNegNotBothIn
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               b       YNegCase2
+    nop                               nop
+
+YNegNotBothIn:
+    sub.y       vf25, vf24, vf11      nop
+    sub.xyz     vf26, vf11, vf14      nop
+    itof0.xyzw  vf13, vf13            nop
+    itof0.xyzw  vf28, vf16            nop
+    nop                               nop
+    nop                               div     Q, vf25y, vf26y
+    nop                               waitq
+
+    mulq.xyz    vf26, vf26, Q         nop
+    sub.xyz     vf27, vf12, vf15      nop
+    sub.xyzw    vf29, vf13, vf28      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf27, vf27, Q         nop
+    mulq.xyzw   vf29, vf29, Q         nop
+
+    add.xyz     vf11, vf11, vf26      nop
+    nop                               nop
+    add.xyz     vf12, vf12, vf27      nop
+    add.xyzw    vf13, vf13, vf29      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    ftoi0.xyzw  vf13, vf13            nop
+    nop                               nop
+
+    nop                               sqi.xyzw vf11, (vi05++)
+    nop                               sqi.xyzw vf12, (vi05++)
+    nop                               sqi.xyzw vf13, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               iaddiu  vi02, vi00, 2
+    nop                               nop
+    nop                               ibeq    vi10, vi02, YNegCase2
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               nop
+
+YNegCase2:
+    nop                               lqi.xyzw vf11, (vi03++)
+    nop                               lqi.xyzw vf12, (vi03++)
+    nop                               lqi.xyzw vf13, (vi03++)
+
+    nop                               isubiu  vi06, vi06, 1
+    nop                               nop
+    nop                               ibne    vi06, vi00, YNegClipLoop
+    nop                               nop
+
+YNegClipReturn:
+    nop                               jr      vi15
+    nop                               nop
+
+; Cuts a polygon by the side at y = vf24.y, and keeps what has a smaller y: see XNegClip. Here the vertex is
+; in if the difference is not negative
+YClip:
+    nop                               iadd    vi04, vi00, vi08
+    nop                               iadd    vi05, vi00, vi09
+
+    nop                               iadd    vi03, vi00, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               iadd    vi03, vi03, vi06
+    nop                               isubiu  vi03, vi03, 3
+    nop                               iadd    vi03, vi03, vi04
+
+    nop                               lq.xyzw vf11, 0(vi03)
+    nop                               lq.xyzw vf12, 1(vi03)
+    nop                               lq.xyzw vf13, 2(vi03)
+    nop                               nop
+
+    nop                               iadd    vi03, vi00, vi04
+
+YClipLoop:
+    nop                               lqi.xyzw vf14, (vi04++)
+    nop                               lqi.xyzw vf15, (vi04++)
+    nop                               lqi.xyzw vf16, (vi04++)
+
+    sub.y       vf25, vf24, vf11      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_Y
+    nop                               iaddiu  vi10, vi00, 0
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibne    vi01, vi02, YInside
+    nop                               nop
+    nop                               iaddiu  vi10, vi00, 1
+
+YInside:
+    sub.y       vf26, vf24, vf14      nop
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_Y
+    nop                               nop
+    nop                               nop
+    nop                               fmand   vi01, vi02
+    nop                               nop
+    nop                               ibne    vi01, vi02, YInside2
+    nop                               nop
+    nop                               iaddiu  vi10, vi10, 2
+
+YInside2:
+    nop                               iaddiu  vi02, vi00, 3
+    nop                               nop
+    nop                               ibeq    vi10, vi02, YCase2
+    nop                               nop
+
+    nop                               ibne    vi10, vi00, YNotBothIn
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               b       YCase2
+    nop                               nop
+
+YNotBothIn:
+    sub.y       vf25, vf24, vf11      nop
+    sub.xyz     vf26, vf11, vf14      nop
+    itof0.xyzw  vf13, vf13            nop
+    itof0.xyzw  vf28, vf16            nop
+    nop                               nop
+    nop                               div     Q, vf25y, vf26y
+    nop                               waitq
+
+    mulq.xyz    vf26, vf26, Q         nop
+    sub.xyz     vf27, vf12, vf15      nop
+    sub.xyzw    vf29, vf13, vf28      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf27, vf27, Q         nop
+    mulq.xyzw   vf29, vf29, Q         nop
+
+    add.xyz     vf11, vf11, vf26      nop
+    nop                               nop
+    add.xyz     vf12, vf12, vf27      nop
+    add.xyzw    vf13, vf13, vf29      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    ftoi0.xyzw  vf13, vf13            nop
+    nop                               nop
+
+    nop                               sqi.xyzw vf11, (vi05++)
+    nop                               sqi.xyzw vf12, (vi05++)
+    nop                               sqi.xyzw vf13, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               iaddiu  vi02, vi00, 2
+    nop                               nop
+    nop                               ibeq    vi10, vi02, YCase2
+    nop                               nop
+
+    nop                               sqi.xyzw vf14, (vi05++)
+    nop                               sqi.xyzw vf15, (vi05++)
+    nop                               sqi.xyzw vf16, (vi05++)
+    nop                               iaddiu  vi07, vi07, 1
+
+    nop                               nop
+
+YCase2:
+    nop                               lqi.xyzw vf11, (vi03++)
+    nop                               lqi.xyzw vf12, (vi03++)
+    nop                               lqi.xyzw vf13, (vi03++)
+
+    nop                               isubiu  vi06, vi06, 1
+    nop                               nop
+    nop                               ibne    vi06, vi00, YClipLoop
+    nop                               nop
+
+YClipReturn:
+    nop                               jr      vi15
+    nop                               nop
+
+; Draws the triangle in vf11 to vf19, whose positions are from the middle of the screen, and returns to vi15
+KickTri:
+    add.xy      vf11, vf11, vf09      sq.xyzw vf14, GS_ST0(vi14)
+    add.xy      vf12, vf12, vf09      sq.xyzw vf15, GS_ST1(vi14)
+    add.xy      vf13, vf13, vf09      sq.xyzw vf16, GS_ST2(vi14)
+
+    ftoi4.xy    vf11, vf11            sq.xyzw vf17, GS_RGBA0(vi14)
+    ftoi4.z     vf11, vf11            sq.xyzw vf18, GS_RGBA1(vi14)
+    ftoi4.xy    vf12, vf12            sq.xyzw vf19, GS_RGBA2(vi14)
+    ftoi4.z     vf12, vf12            nop
+    ftoi4.xy    vf13, vf13            nop
+    ftoi4.z     vf13, vf13            nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               sq.xyz  vf11, GS_XYZ0(vi14)
+    nop                               sq.xyz  vf12, GS_XYZ1(vi14)
+    nop                               sq.xyz  vf13, GS_XYZ2(vi14)
+
+    ; Exchange the triangles, and draw it
+    nop                               iadd    vi01, vi13, vi00
+    nop                               iadd    vi13, vi14, vi00
+    nop                               iadd    vi14, vi01, vi00
+    nop                               xgkick  vi13
+    nop                               jr      vi15
+    nop                               nop
+
+; Some of the vertices are nearer than the near plane, and vi08 says which. The next three pieces are for each
+; kind of program: if all of the vertices are, there is nothing to draw, and it goes to the next triangle,
+; whose place the program saved. Else the vertices are read again, and their x, y and z are found before the
+; division. The pair after each `jr` belongs to the piece that follows, and does no harm
+Shadow_ClipOrCull:
+    nop                               ibne    vi08, vi07, Shadow_Clip
+    nop                               ilw.y   vi01, SAVED(vi00)y
+    nop                               jr      vi01
+
+Shadow_Clip:
+    nop                               lq.xyzw vf11, 0(vi12)
+    nop                               lq.xyzw vf12, 1(vi12)
+    nop                               lq.xyzw vf13, 2(vi12)
+    nop                               move.xyzw vf19, vf17
+    addz.w      vf11, vf00, vf00z     nop
+    addz.w      vf12, vf00, vf00z     b       shadow_jumpin
+    addz.w      vf13, vf00, vf00z     nop
+
+Skin_ClipOrCull:
+    nop                               ibne    vi08, vi07, Skin_Clip
+    nop                               ilw.y   vi01, SAVED(vi00)y
+    nop                               jr      vi01
+
+Skin_Clip:
+    nop                               lq.xyzw vf11, POS0(vi12)
+    nop                               lq.xyzw vf12, POS1(vi12)
+    nop                               lq.xyzw vf13, POS2(vi12)
+    nop                               lq.xyzw vf14, ST0(vi12)
+    nop                               lq.xyzw vf15, ST1(vi12)
+    nop                               lq.xyzw vf16, ST2(vi12)
+    nop                               lq.xyzw vf17, RGBA0(vi12)
+    nop                               lq.xyzw vf18, RGBA1(vi12)
+    nop                               b       Skin_jumpin
+    nop                               lq.xyzw vf19, RGBA2(vi12)
+
+Shape_ClipOrCull:
+    nop                               ibne    vi08, vi07, Shape_Clip
+    nop                               ilw.y   vi01, SAVED(vi00)y
+    nop                               jr      vi01
+
+Shape_Clip:
+    ; A model needs the matrix again
+    addw.z      vf14, vf00, vf00w     nop
+    addw.z      vf15, vf00, vf00w     lq.xyzw vf11, POS0(vi12)
+    addw.z      vf16, vf00, vf00w     lq.xyzw vf12, POS1(vi12)
+    nop                               lq.xyzw vf13, POS2(vi12)
+    nop                               lq.xy   vf14, ST0(vi12)
+    mulax.xyzw  ACC, vf01, vf11x      lq.xy   vf15, ST1(vi12)
+    madday.xyzw ACC, vf02, vf11y      lq.xy   vf16, ST2(vi12)
+    maddaz.xyzw ACC, vf03, vf11z      nop
+    maddw.xyzw  vf11, vf04, vf00w     nop
+    mulax.xyzw  ACC, vf01, vf12x      nop
+    madday.xyzw ACC, vf02, vf12y      nop
+    maddaz.xyzw ACC, vf03, vf12z      nop
+    maddw.xyzw  vf12, vf04, vf00w     nop
+    mulax.xyzw  ACC, vf01, vf13x      nop
+    madday.xyzw ACC, vf02, vf13y      nop
+    maddaz.xyzw ACC, vf03, vf13z      nop
+    maddw.xyzw  vf13, vf04, vf00w     nop
+
+; z = w, the depth, and w = 1
+Skin_jumpin:
+    nop                               nop
+    nop                               mr32.z  vf11, vf11
+    nop                               mr32.z  vf12, vf12
+    nop                               mr32.z  vf13, vf13
+    nop                               nop
+
+    addz.w      vf11, vf00, vf00z     nop
+    addz.w      vf12, vf00, vf00z     nop
+    addz.w      vf13, vf00, vf00z     nop
+    nop                               nop
+
+; From the units of TRANSFORM to those of the model: the depth is a distance again, and x and y are the
+; pixels times it
+shadow_jumpin:
+    mulz.xyz    vf11, vf11, vf10z     nop
+    mulz.xyz    vf12, vf12, vf10z     nop
+    mulz.xyz    vf13, vf13, vf10z     nop
+    nop                               nop
+
+    ; vi08 has MAC_SIGN_X if v0 is too near, MAC_SIGN_Y if v1 is and MAC_SIGN_Z if v2 is. The code below
+    ; knows two cases, only v0 in front (Clip1) and only v2 behind (Clip3), and the others turn the triangle
+    ; around until it is one of them
+    nop                               iaddiu  vi01, vi00, MAC_SIGN_Y+MAC_SIGN_Z
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_X+MAC_SIGN_Z
+    nop                               ibeq    vi08, vi01, Clip1
+    nop                               iaddiu  vi03, vi00, MAC_SIGN_Z
+    nop                               ibeq    vi08, vi02, Clip2
+    nop                               iaddiu  vi01, vi00, MAC_SIGN_X+MAC_SIGN_Y
+    nop                               ibeq    vi08, vi03, Clip3
+    nop                               iaddiu  vi02, vi00, MAC_SIGN_Y
+    nop                               ibeq    vi08, vi01, Clip4
+    nop                               iaddiu  vi06, vi00, MAC_SIGN_X
+    nop                               ibeq    vi08, vi02, Clip5
+    nop                               nop
+    nop                               ibeq    vi08, vi06, Clip6
+    nop                               nop
+
+; Only v0 is in front of the near plane: the triangle gets smaller, with two new vertices.
+;
+;     vf27.w  how far from v0 to v1 the edge crosses the plane
+;     vf28.w  how far from v0 to v2
+Clip1:
+    sub.z       vf29, vf11, vf21      nop
+    sub.z       vf27, vf11, vf12      nop
+    sub.z       vf28, vf11, vf13      nop
+    nop                               nop
+    nop                               nop
+
+    nop                               div     Q, vf29z, vf27z
+    nop                               waitq
+    mulq.w      vf27, vf00, Q         nop
+    nop                               div     Q, vf29z, vf28z
+    nop                               waitq
+    mulq.w      vf28, vf00, Q         nop
+
+    ; The depth of both new vertices is that of the plane
+    nop                               div     Q, vf00w, vf21z
+
+    itof0.xyzw  vf17, vf17            nop
+    itof0.xyzw  vf18, vf18            nop
+    itof0.xyzw  vf19, vf19            nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; st1 = (st0 + (st1 - st0) * vf27.w) / near, and color 1 the same without the division
+    sub.xy      vf15, vf15, vf14      nop
+    sub.xyzw    vf18, vf18, vf17      nop
+    nop                               nop
+    nop                               nop
+    mulw.xy     vf15, vf15, vf27w     nop
+    mulw.xyzw   vf18, vf18, vf27w     nop
+    nop                               nop
+    nop                               nop
+    add.xy      vf15, vf15, vf14      nop
+    add.xyzw    vf18, vf18, vf17      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf15, vf15, Q         nop
+
+    ; v1 = (v0 + (v1 - v0) * vf27.w) / near
+    sub.xy      vf12, vf12, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulw.xy     vf12, vf12, vf27w     nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    add.xy      vf12, vf12, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xyw    vf12, vf12, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; z = DEPTH_SCALE / near. 1 / near is in w, and mr32 brings it to z
+    nop                               mr32.z  vf12, vf12
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mul.z       vf12, vf12, vf10      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; Nothing reads these flags: Sw_Scissor is called with 0 in vi01
+    clipw.xyz   vf12, vf09w           nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; The same for v2, with vf28.w
+    nop                               div     Q, vf00w, vf21z
+
+    sub.xy      vf16, vf16, vf14      nop
+    sub.xyzw    vf19, vf19, vf17      nop
+    nop                               nop
+    nop                               nop
+    mulw.xy     vf16, vf16, vf28w     nop
+    mulw.xyzw   vf19, vf19, vf28w     nop
+    nop                               nop
+    nop                               nop
+    add.xy      vf16, vf16, vf14      nop
+    add.xyzw    vf19, vf19, vf17      nop
+    nop                               nop
+    nop                               nop
+    mulq.xyz    vf16, vf16, Q         nop
+
+    ; The 0.5 that goes to I is not used
+    sub.xy      vf13, vf13, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulw.xy     vf13, vf13, vf28w     loi     0.5
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    add.xy      vf13, vf13, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xyw    vf13, vf13, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; The colors back to integers, and the z of v2
+    ftoi0.xyzw  vf17, vf17            mr32.z  vf13, vf13
+    ftoi0.xyzw  vf18, vf18            nop
+    ftoi0.xyzw  vf19, vf19            nop
+    nop                               nop
+
+    mul.z       vf13, vf13, vf10      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    clipw.xyz   vf13, vf09w           nop
+
+    ; v0 is where it was, and has its own depth
+    nop                               div     Q, vf00w, vf11z
+
+    nop                               waitq
+
+    mulq.xyw    vf11, vf11, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mulw.xyz    vf14, vf14, vf11w     nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    nop                               mr32.z  vf11, vf11
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mul.z       vf11, vf11, vf10      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+; Cut it by the sides of the screen and draw it
+Call_Sw_Scissor2:
+    nop                               iaddiu  vi01, vi00, 0
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+
+    nop                               ilw.y   vi01, SAVED(vi00)y       ; | the next triangle of the program
+    nop                               jr      vi01
+    nop                               nop
+
+; Only v1 is in front: v1 v2 v0
+Clip2:
+    nop                               move.xyzw vf26, vf11
+    nop                               move.xyzw vf11, vf12
+    nop                               move.xyzw vf12, vf13
+    nop                               nop
+    nop                               move.xyzw vf13, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf14
+    nop                               move.xyzw vf14, vf15
+    nop                               move.xyzw vf15, vf16
+    nop                               nop
+    nop                               move.xyzw vf16, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf17
+    nop                               move.xyzw vf17, vf18
+    nop                               move.xyzw vf18, vf19
+    nop                               nop
+    nop                               move.xyzw vf19, vf26
+    nop                               nop
+
+    nop                               b       Clip1
+    nop                               nop
+
+; Only v2 is behind the near plane. Two triangles are left, between v0, v1 and the points where the edges of
+; v2 cross the plane.
+;
+;     vf24.w  how far from v0 to v2 the edge crosses the plane
+;     vf25.w  how far from v1 to v2
+Clip3:
+    sub.z       vf24, vf11, vf21      nop
+    sub.z       vf25, vf12, vf21      nop
+    sub.z       vf26, vf11, vf13      nop
+    sub.z       vf27, vf12, vf13      nop
+    itof0.xyzw  vf17, vf17            nop
+    itof0.xyzw  vf18, vf18            nop
+    itof0.xyzw  vf19, vf19            div     Q, vf24z, vf26z
+    nop                               waitq
+    mulq.w      vf24, vf00, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               div     Q, vf25z, vf27z
+    nop                               waitq
+    mulq.w      vf25, vf00, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; The depth of both new vertices is that of the plane
+    nop                               div     Q, vf00w, vf21z
+    nop                               waitq
+
+    ; Texture coordinates and colors, with the first divided by near:
+    ;
+    ;     vf29, vf30  of the point between v1 and v2
+    ;     vf16, vf19  of the point between v0 and v2, in the place of those of v2
+    add.z       vf29, vf00, vf16      nop
+    sub.xy      vf29, vf16, vf15      nop
+    sub.xy      vf16, vf16, vf14      nop
+    sub.xyzw    vf30, vf19, vf18      nop
+    sub.xyzw    vf19, vf19, vf17      nop
+    nop                               nop
+    mulw.xy     vf29, vf29, vf25w     nop
+    mulw.xy     vf16, vf16, vf24w     nop
+    mulw.xyzw   vf30, vf30, vf25w     nop
+    mulw.xyzw   vf19, vf19, vf24w     nop
+    nop                               nop
+    add.xy      vf29, vf29, vf15      nop
+    add.xy      vf16, vf16, vf14      nop
+    add.xyzw    vf30, vf30, vf18      nop
+    add.xyzw    vf19, vf19, vf17      nop
+    nop                               nop
+    mulq.xyz    vf29, vf29, Q         nop
+    mulq.xyz    vf16, vf16, Q         nop
+
+    ; The positions: vf28 between v1 and v2, and vf13 between v0 and v2
+    nop                               move.zw vf28, vf13
+    sub.xy      vf28, vf13, vf12      nop
+    sub.xy      vf13, vf13, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulw.xy     vf28, vf28, vf25w     nop
+    mulw.xy     vf13, vf13, vf24w     nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    add.xy      vf28, vf28, vf12      nop
+    add.xy      vf13, vf13, vf11      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xyw    vf28, vf28, Q         nop
+    mulq.xyw    vf13, vf13, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; z = DEPTH_SCALE / near
+    nop                               mr32.z  vf28, vf28
+    nop                               mr32.z  vf13, vf13
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mul.z       vf28, vf28, vf10      nop
+    mul.z       vf13, vf13, vf10      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; v1 is where it was, and has its own depth
+    nop                               div     Q, vf00w, vf12z
+    nop                               waitq
+
+    mulq.xyw    vf12, vf12, Q         nop
+
+    mulq.xyz    vf15, vf15, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    nop                               mr32.z  vf12, vf12
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mul.z       vf12, vf12, vf10      nop
+    nop                               nop
+    nop                               nop
+    ; The 0.5 that goes to I is not used
+    nop                               loi     0.5
+
+    ; v0 the same
+    nop                               div     Q, vf00w, vf11z
+    nop                               waitq
+
+    mulq.xyw    vf11, vf11, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    mulq.xyz    vf14, vf14, Q         nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ftoi0.xyzw  vf17, vf17            mr32.z  vf11, vf11
+    ftoi0.xyzw  vf18, vf18            nop
+    ftoi0.xyzw  vf19, vf19            nop
+    ftoi0.xyzw  vf30, vf30            nop
+
+    mul.z       vf11, vf11, vf10      nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+
+    ; The second triangle waits in memory: v1, the point between v1 and v2, and the one between v0 and v2
+    nop                               iaddiu  vi01, vi00, SECOND_TRIANGLE
+    nop                               sqi.xyzw vf12, (vi01++)
+    nop                               sqi.xyzw vf28, (vi01++)
+    nop                               sqi.xyzw vf13, (vi01++)
+    nop                               sqi.xyzw vf15, (vi01++)
+    nop                               sqi.xyzw vf29, (vi01++)
+    nop                               sqi.xyzw vf16, (vi01++)
+    nop                               sqi.xyzw vf18, (vi01++)
+    nop                               sqi.xyzw vf30, (vi01++)
+    nop                               sqi.xyzw vf19, (vi01++)
+
+    ; Draw the first one: v0, v1 and the point between v0 and v2
+    nop                               iaddiu  vi01, vi00, 0
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+
+    ; And then the second
+    nop                               iaddiu  vi01, vi00, SECOND_TRIANGLE
+    nop                               lqi.xyzw vf11, (vi01++)
+    nop                               lqi.xyzw vf12, (vi01++)
+    nop                               lqi.xyzw vf13, (vi01++)
+    nop                               lqi.xyzw vf14, (vi01++)
+    nop                               lqi.xyzw vf15, (vi01++)
+    nop                               lqi.xyzw vf16, (vi01++)
+    nop                               lqi.xyzw vf17, (vi01++)
+    nop                               lqi.xyzw vf18, (vi01++)
+    nop                               lqi.xyzw vf19, (vi01++)
+
+    nop                               iaddiu  vi01, vi00, 0
+    nop                               bal     vi15, Sw_Scissor
+    nop                               nop
+
+    nop                               ilw.y   vi01, SAVED(vi00)y
+    nop                               jr      vi01
+    nop                               nop
+
+; Only v2 is in front: v2 v0 v1
+Clip4:
+    nop                               move.xyzw vf26, vf13
+    nop                               move.xyzw vf13, vf12
+    nop                               move.xyzw vf12, vf11
+    nop                               nop
+    nop                               move.xyzw vf11, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf16
+    nop                               move.xyzw vf16, vf15
+    nop                               move.xyzw vf15, vf14
+    nop                               nop
+    nop                               move.xyzw vf14, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf19
+    nop                               move.xyzw vf19, vf18
+    nop                               move.xyzw vf18, vf17
+    nop                               b       Clip1
+    nop                               move.xyzw vf17, vf26
+
+; Only v0 is behind: v1 v2 v0
+Clip6:
+    nop                               move.xyzw vf26, vf11
+    nop                               move.xyzw vf11, vf12
+    nop                               move.xyzw vf12, vf13
+    nop                               nop
+    nop                               move.xyzw vf13, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf14
+    nop                               move.xyzw vf14, vf15
+    nop                               move.xyzw vf15, vf16
+    nop                               nop
+    nop                               move.xyzw vf16, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf17
+    nop                               move.xyzw vf17, vf18
+    nop                               move.xyzw vf18, vf19
+    nop                               b       Clip3
+    nop                               move.xyzw vf19, vf26
+
+; Only v1 is behind: v2 v0 v1
+Clip5:
+    nop                               move.xyzw vf26, vf13
+    nop                               move.xyzw vf13, vf12
+    nop                               move.xyzw vf12, vf11
+    nop                               nop
+    nop                               move.xyzw vf11, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf16
+    nop                               move.xyzw vf16, vf15
+    nop                               move.xyzw vf15, vf14
+    nop                               nop
+    nop                               move.xyzw vf14, vf26
+    nop                               nop
+
+    nop                               move.xyzw vf26, vf19
+    nop                               move.xyzw vf19, vf18
+    nop                               move.xyzw vf18, vf17
+    nop                               b       Clip3
+    nop                               move.xyzw vf17, vf26
+    .EndMPG
+    vifnop
+    vifnop
+    .EndDmaData

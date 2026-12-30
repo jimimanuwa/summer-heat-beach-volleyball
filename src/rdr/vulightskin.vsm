@@ -1,0 +1,396 @@
+; vulightskin.vsm -- the colors of the normals of a model with bones
+;
+; For Rdr_LightProcSkin1Bone() and Rdr_LightProcSkin2Bone() of light.c, four normals in each run. The name
+; of the file and every label are of the prototype. (prototype name)
+;
+; The colors are found as in vulight.vsm. The matrix of the lights is another for each bone, and
+; Rdr_LightSetSkin() puts them all in the memory of VU0, from address 0, four quadwords for each bone. A
+; program loads three of them: the last row is not set.
+;
+;     color = colors[0] * s.x + colors[1] * s.y + colors[2] * s.z + colors[3]
+;     s     = (normal . light 0, normal . light 1, (normal . halfway) ^ 16), nothing under 0
+;
+; Set by Rdr_LightSkin(), through VU0_LIGHT_BEGIN_BONES of vu0asm.h:
+;     vf07-vf10   sLights.matrixColors, from 0 to 255
+;     vi15        above 0 for the normals without a highlight: their s.z is not raised to any power
+;     I           255, from the first entry
+;
+; The normals come in vf11 to vf14 or in vf21 to vf24, and the colors go out in the same place, as integers
+; in the four words. The bones of a normal are the low bytes of its x and of its y, which the EE reads and
+; puts in vi01 to vi14: each is the address of a matrix. While one group is worked on, the EE stores the
+; other and loads the next.
+;
+; One matrix is loaded while the one before is in use:
+;     vf29-vf31   every other matrix, in all the programs
+;     vf01-vf03   the ones in between, in the programs for the first group
+;     vf04-vf06   the same in those for the second group
+
+; vcallms 0x000, once for each model: the highest color, which stays in I
+Rdr_VULightSkinInit:
+    nop[e]                            loi     255
+    nop                               nop
+
+; vcallms 0x010: one bone, vf11 to vf14, with the matrices at vi01 to vi04
+;
+; s = normal * matrix
+Rdr_LightSkin1BoneEntry1:
+    nop                               lq.xyzw vf01, 0(vi01)
+    nop                               lq.xyzw vf02, 1(vi01)
+    nop                               lq.xyzw vf03, 2(vi01)
+    nop                               lq.xyzw vf29, 0(vi02)
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf30, 1(vi02)
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf31, 2(vi02)
+    maddz.xyzw  vf11, vf03, vf11z     lq.xyzw vf01, 0(vi03)
+    mulax.xyzw  ACC, vf29, vf12x      lq.xyzw vf02, 1(vi03)
+    madday.xyzw ACC, vf30, vf12y      lq.xyzw vf03, 2(vi03)
+    maddz.xyzw  vf12, vf31, vf12z     lq.xyzw vf29, 0(vi04)
+    mulax.xyzw  ACC, vf01, vf13x      lq.xyzw vf30, 1(vi04)
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf31, 2(vi04)
+    maddz.xyzw  vf13, vf03, vf13z     nop
+    mulax.xyzw  ACC, vf29, vf14x      nop
+    madday.xyzw ACC, vf30, vf14y      nop
+    maddz.xyzw  vf14, vf31, vf14z     nop
+
+    ; Nothing under 0: a light behind the surface. vf00.x is 0
+    maxx.xyzw   vf11, vf11, vf00x     nop
+    maxx.xyzw   vf12, vf12, vf00x     nop
+    maxx.xyzw   vf13, vf13, vf00x     ibgtz   vi15, skip1B1
+    maxx.xyzw   vf14, vf14, vf00x     nop
+
+    ; The highlight: s.z ^ 16, which is four squares
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+; color = s * colors
+skip1B1:
+    mulax.xyzw  ACC, vf07, vf11x      nop
+    madday.xyzw ACC, vf08, vf11y      nop
+    maddaz.xyzw ACC, vf09, vf11z      nop
+    maddw.xyzw  vf11, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf12x      nop
+    madday.xyzw ACC, vf08, vf12y      nop
+    maddaz.xyzw ACC, vf09, vf12z      nop
+    maddw.xyzw  vf12, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf13x      nop
+    madday.xyzw ACC, vf08, vf13y      nop
+    maddaz.xyzw ACC, vf09, vf13z      nop
+    maddw.xyzw  vf13, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf14x      nop
+    madday.xyzw ACC, vf08, vf14y      nop
+    maddaz.xyzw ACC, vf09, vf14z      nop
+    maddw.xyzw  vf14, vf10, vf00w     nop
+
+    ; Not above 255
+    minii.xyzw  vf11, vf11, I         nop
+    minii.xyzw  vf12, vf12, I         nop
+    minii.xyzw  vf13, vf13, I         nop
+    minii.xyzw  vf14, vf14, I         nop
+
+    ; To integers, of which the EE keeps the low bytes
+    ftoi0.xyzw  vf11, vf11            nop
+    ftoi0.xyzw  vf12, vf12            nop
+    ftoi0[e].xyzw vf13, vf13          nop
+    ftoi0.xyzw  vf14, vf14            nop
+
+; vcallms 0x1F0: the same for vf21 to vf24, with the matrices at vi08 to vi11
+;
+; s = normal * matrix
+Rdr_LightSkin1BoneEntry2:
+    nop                               lq.xyzw vf04, 0(vi08)
+    nop                               lq.xyzw vf05, 1(vi08)
+    nop                               lq.xyzw vf06, 2(vi08)
+    nop                               lq.xyzw vf29, 0(vi09)
+    mulax.xyzw  ACC, vf04, vf21x      lq.xyzw vf30, 1(vi09)
+    madday.xyzw ACC, vf05, vf21y      lq.xyzw vf31, 2(vi09)
+    maddz.xyzw  vf21, vf06, vf21z     lq.xyzw vf04, 0(vi10)
+    mulax.xyzw  ACC, vf29, vf22x      lq.xyzw vf05, 1(vi10)
+    madday.xyzw ACC, vf30, vf22y      lq.xyzw vf06, 2(vi10)
+    maddz.xyzw  vf22, vf31, vf22z     lq.xyzw vf29, 0(vi11)
+    mulax.xyzw  ACC, vf04, vf23x      lq.xyzw vf30, 1(vi11)
+    madday.xyzw ACC, vf05, vf23y      lq.xyzw vf31, 2(vi11)
+    maddz.xyzw  vf23, vf06, vf23z     nop
+    mulax.xyzw  ACC, vf29, vf24x      nop
+    madday.xyzw ACC, vf30, vf24y      nop
+    maddz.xyzw  vf24, vf31, vf24z     nop
+
+    ; Nothing under 0
+    maxx.xyzw   vf21, vf21, vf00x     nop
+    maxx.xyzw   vf22, vf22, vf00x     nop
+    maxx.xyzw   vf23, vf23, vf00x     ibgtz   vi15, skip1B2
+    maxx.xyzw   vf24, vf24, vf00x     nop
+
+    ; s.z ^ 16
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+; color = s * colors
+skip1B2:
+    mulax.xyzw  ACC, vf07, vf21x      nop
+    madday.xyzw ACC, vf08, vf21y      nop
+    maddaz.xyzw ACC, vf09, vf21z      nop
+    maddw.xyzw  vf21, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf22x      nop
+    madday.xyzw ACC, vf08, vf22y      nop
+    maddaz.xyzw ACC, vf09, vf22z      nop
+    maddw.xyzw  vf22, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf23x      nop
+    madday.xyzw ACC, vf08, vf23y      nop
+    maddaz.xyzw ACC, vf09, vf23z      nop
+    maddw.xyzw  vf23, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf24x      nop
+    madday.xyzw ACC, vf08, vf24y      nop
+    maddaz.xyzw ACC, vf09, vf24z      nop
+    maddw.xyzw  vf24, vf10, vf00w     nop
+
+    ; Not above 255
+    minii.xyzw  vf21, vf21, I         nop
+    minii.xyzw  vf22, vf22, I         nop
+    minii.xyzw  vf23, vf23, I         nop
+    minii.xyzw  vf24, vf24, I         nop
+
+    ; To integers
+    ftoi0.xyzw  vf21, vf21            nop
+    ftoi0.xyzw  vf22, vf22            nop
+    ftoi0[e].xyzw vf23, vf23          nop
+    ftoi0.xyzw  vf24, vf24            nop
+
+; vcallms 0x3D0: two bones, vf11 to vf14. normal.w is how much the first bone counts, from 0 to 1, and the
+; second one counts the rest.
+;     first bones     vf01 to vf03, loaded by the EE from the scratchpad, then vi02, vi04 and vi06
+;     second bones    vi01, vi03, vi05 and vi07
+;     vf15-vf18       normal * matrix of the first bone
+;     vf25-vf28       normal * matrix of the second one
+Rdr_LightSkin2BoneEntry1:
+    nop                               lq.xyzw vf29, 0(vi01)
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf30, 1(vi01)
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf31, 2(vi01)
+    maddz.xyzw  vf15, vf03, vf11z     lq.xyzw vf01, 0(vi02)
+    mulax.xyzw  ACC, vf29, vf11x      lq.xyzw vf02, 1(vi02)
+    madday.xyzw ACC, vf30, vf11y      lq.xyzw vf03, 2(vi02)
+    maddz.xyzw  vf25, vf31, vf11z     lq.xyzw vf29, 0(vi03)
+    mulax.xyzw  ACC, vf01, vf12x      lq.xyzw vf30, 1(vi03)
+    madday.xyzw ACC, vf02, vf12y      lq.xyzw vf31, 2(vi03)
+    maddz.xyzw  vf16, vf03, vf12z     lq.xyzw vf01, 0(vi04)
+    mulax.xyzw  ACC, vf29, vf12x      lq.xyzw vf02, 1(vi04)
+    madday.xyzw ACC, vf30, vf12y      lq.xyzw vf03, 2(vi04)
+    maddz.xyzw  vf26, vf31, vf12z     lq.xyzw vf29, 0(vi05)
+    mulax.xyzw  ACC, vf01, vf13x      lq.xyzw vf30, 1(vi05)
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf31, 2(vi05)
+    maddz.xyzw  vf17, vf03, vf13z     lq.xyzw vf01, 0(vi06)
+    mulax.xyzw  ACC, vf29, vf13x      lq.xyzw vf02, 1(vi06)
+    madday.xyzw ACC, vf30, vf13y      lq.xyzw vf03, 2(vi06)
+    maddz.xyzw  vf27, vf31, vf13z     lq.xyzw vf29, 0(vi07)
+    mulax.xyzw  ACC, vf01, vf14x      lq.xyzw vf30, 1(vi07)
+    madday.xyzw ACC, vf02, vf14y      lq.xyzw vf31, 2(vi07)
+    maddz.xyzw  vf18, vf03, vf14z     nop
+    mulax.xyzw  ACC, vf29, vf14x      nop
+    madday.xyzw ACC, vf30, vf14y      nop
+    maddz.xyzw  vf28, vf31, vf14z     nop
+
+    ; s = second + first * normal.w - second * normal.w
+    mulaw.xyzw  ACC, vf25, vf00w      nop
+    maddaw.xyzw ACC, vf15, vf11w      nop
+    msubw.xyzw  vf11, vf25, vf11w     nop
+    mulaw.xyzw  ACC, vf26, vf00w      nop
+    maddaw.xyzw ACC, vf16, vf12w      nop
+    msubw.xyzw  vf12, vf26, vf12w     nop
+    mulaw.xyzw  ACC, vf27, vf00w      nop
+    maddaw.xyzw ACC, vf17, vf13w      nop
+    msubw.xyzw  vf13, vf27, vf13w     nop
+    mulaw.xyzw  ACC, vf28, vf00w      nop
+    maddaw.xyzw ACC, vf18, vf14w      nop
+    msubw.xyzw  vf14, vf28, vf14w     nop
+
+    ; Nothing under 0
+    maxx.xyzw   vf11, vf11, vf00x     nop
+    maxx.xyzw   vf12, vf12, vf00x     nop
+    maxx.xyzw   vf13, vf13, vf00x     ibgtz   vi15, skip2B1
+    maxx.xyzw   vf14, vf14, vf00x     nop
+
+    ; s.z ^ 16
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+    mul.z       vf11, vf11, vf11      nop
+    mul.z       vf12, vf12, vf12      nop
+    mul.z       vf13, vf13, vf13      nop
+    mul.z       vf14, vf14, vf14      nop
+
+; color = s * colors
+skip2B1:
+    mulax.xyzw  ACC, vf07, vf11x      nop
+    madday.xyzw ACC, vf08, vf11y      nop
+    maddaz.xyzw ACC, vf09, vf11z      nop
+    maddw.xyzw  vf11, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf12x      nop
+    madday.xyzw ACC, vf08, vf12y      nop
+    maddaz.xyzw ACC, vf09, vf12z      nop
+    maddw.xyzw  vf12, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf13x      nop
+    madday.xyzw ACC, vf08, vf13y      nop
+    maddaz.xyzw ACC, vf09, vf13z      nop
+    maddw.xyzw  vf13, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf14x      nop
+    madday.xyzw ACC, vf08, vf14y      nop
+    maddaz.xyzw ACC, vf09, vf14z      nop
+    maddw.xyzw  vf14, vf10, vf00w     nop
+
+    ; Not above 255
+    minii.xyzw  vf11, vf11, I         nop
+    minii.xyzw  vf12, vf12, I         nop
+    minii.xyzw  vf13, vf13, I         nop
+    minii.xyzw  vf14, vf14, I         nop
+
+    ; To integers
+    ftoi0.xyzw  vf11, vf11            nop
+    ftoi0.xyzw  vf12, vf12            nop
+    ftoi0[e].xyzw vf13, vf13          nop
+    ftoi0.xyzw  vf14, vf14            nop
+
+; vcallms 0x658: the same for vf21 to vf24
+;     first bones     vf04 to vf06, loaded by the EE from the scratchpad, then vi09, vi11 and vi13
+;     second bones    vi08, vi10, vi12 and vi14
+Rdr_LightSkin2BoneEntry2:
+    nop                               lq.xyzw vf29, 0(vi08)
+    mulax.xyzw  ACC, vf04, vf21x      lq.xyzw vf30, 1(vi08)
+    madday.xyzw ACC, vf05, vf21y      lq.xyzw vf31, 2(vi08)
+    maddz.xyzw  vf15, vf06, vf21z     lq.xyzw vf04, 0(vi09)
+    mulax.xyzw  ACC, vf29, vf21x      lq.xyzw vf05, 1(vi09)
+    madday.xyzw ACC, vf30, vf21y      lq.xyzw vf06, 2(vi09)
+    maddz.xyzw  vf25, vf31, vf21z     lq.xyzw vf29, 0(vi10)
+    mulax.xyzw  ACC, vf04, vf22x      lq.xyzw vf30, 1(vi10)
+    madday.xyzw ACC, vf05, vf22y      lq.xyzw vf31, 2(vi10)
+    maddz.xyzw  vf16, vf06, vf22z     lq.xyzw vf04, 0(vi11)
+    mulax.xyzw  ACC, vf29, vf22x      lq.xyzw vf05, 1(vi11)
+    madday.xyzw ACC, vf30, vf22y      lq.xyzw vf06, 2(vi11)
+    maddz.xyzw  vf26, vf31, vf22z     lq.xyzw vf29, 0(vi12)
+    mulax.xyzw  ACC, vf04, vf23x      lq.xyzw vf30, 1(vi12)
+    madday.xyzw ACC, vf05, vf23y      lq.xyzw vf31, 2(vi12)
+    maddz.xyzw  vf17, vf06, vf23z     lq.xyzw vf04, 0(vi13)
+    mulax.xyzw  ACC, vf29, vf23x      lq.xyzw vf05, 1(vi13)
+    madday.xyzw ACC, vf30, vf23y      lq.xyzw vf06, 2(vi13)
+    maddz.xyzw  vf27, vf31, vf23z     lq.xyzw vf29, 0(vi14)
+    mulax.xyzw  ACC, vf04, vf24x      lq.xyzw vf30, 1(vi14)
+    madday.xyzw ACC, vf05, vf24y      lq.xyzw vf31, 2(vi14)
+    maddz.xyzw  vf18, vf06, vf24z     nop
+    mulax.xyzw  ACC, vf29, vf24x      nop
+    madday.xyzw ACC, vf30, vf24y      nop
+    maddz.xyzw  vf28, vf31, vf24z     nop
+
+    ; s = second + first * normal.w - second * normal.w
+    mulaw.xyzw  ACC, vf25, vf00w      nop
+    maddaw.xyzw ACC, vf15, vf21w      nop
+    msubw.xyzw  vf21, vf25, vf21w     nop
+    mulaw.xyzw  ACC, vf26, vf00w      nop
+    maddaw.xyzw ACC, vf16, vf22w      nop
+    msubw.xyzw  vf22, vf26, vf22w     nop
+    mulaw.xyzw  ACC, vf27, vf00w      nop
+    maddaw.xyzw ACC, vf17, vf23w      nop
+    msubw.xyzw  vf23, vf27, vf23w     nop
+    mulaw.xyzw  ACC, vf28, vf00w      nop
+    maddaw.xyzw ACC, vf18, vf24w      nop
+    msubw.xyzw  vf24, vf28, vf24w     nop
+
+    ; Nothing under 0
+    maxx.xyzw   vf21, vf21, vf00x     nop
+    maxx.xyzw   vf22, vf22, vf00x     nop
+    maxx.xyzw   vf23, vf23, vf00x     ibgtz   vi15, skip2B2
+    maxx.xyzw   vf24, vf24, vf00x     nop
+
+    ; s.z ^ 16
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+    mul.z       vf21, vf21, vf21      nop
+    mul.z       vf22, vf22, vf22      nop
+    mul.z       vf23, vf23, vf23      nop
+    mul.z       vf24, vf24, vf24      nop
+
+; color = s * colors
+skip2B2:
+    mulax.xyzw  ACC, vf07, vf21x      nop
+    madday.xyzw ACC, vf08, vf21y      nop
+    maddaz.xyzw ACC, vf09, vf21z      nop
+    maddw.xyzw  vf21, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf22x      nop
+    madday.xyzw ACC, vf08, vf22y      nop
+    maddaz.xyzw ACC, vf09, vf22z      nop
+    maddw.xyzw  vf22, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf23x      nop
+    madday.xyzw ACC, vf08, vf23y      nop
+    maddaz.xyzw ACC, vf09, vf23z      nop
+    maddw.xyzw  vf23, vf10, vf00w     nop
+    mulax.xyzw  ACC, vf07, vf24x      nop
+    madday.xyzw ACC, vf08, vf24y      nop
+    maddaz.xyzw ACC, vf09, vf24z      nop
+    maddw.xyzw  vf24, vf10, vf00w     nop
+
+    ; Not above 255
+    minii.xyzw  vf21, vf21, I         nop
+    minii.xyzw  vf22, vf22, I         nop
+    minii.xyzw  vf23, vf23, I         nop
+    minii.xyzw  vf24, vf24, I         nop
+
+    ; To integers
+    ftoi0.xyzw  vf21, vf21            nop
+    ftoi0.xyzw  vf22, vf22            nop
+    ftoi0[e].xyzw vf23, vf23          nop
+    ftoi0.xyzw  vf24, vf24            nop

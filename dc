@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# dc -- one entry point for the project's verbs. Run `./dc help`.
+set -o pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd); cd "$ROOT" || exit 2
+MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$ROOT/.git")")
+command -v cygpath >/dev/null && MAIN=$(cygpath -u "$MAIN")
+export PATH=/ucrt64/bin:/c/msys64/ucrt64/bin:$PATH
+CC_DIR="$MAIN/tools/cc/ee-gcc2.95.3-114/lib/gcc-lib/ee/2.95.3"
+RETAIL="$MAIN/orig/SLUS_206.34"
+RETAIL_SHA1=763713a369883def7ab140433697f85ee61f778b
+DVPASM=${DVPASM:-$MAIN/tools/cc/dvpasm}                                    # ee-dvp-as.exe and ee-objdump.exe, GNU binutils 2.10
+OBJDUMP="$DVPASM/ee-objdump.exe"
+DVP_AS="$DVPASM/ee-dvp-as.exe"                                               # the VU programs, src/*/*.dsm
+CFLAGS="-O2 -G8 -ffast-math -fno-common -g"
+PROTO_APR14_SHA1=546f5f827cf8d89c8f98ee74703c9c21b32c25df                  # debug prototype of 2003-04-14: only `proto` needs it
+PROTO_ELF=${PROTO_ELF:-}
+export CC_DIR CFLAGS
+
+tools() {
+    mkdir -p build/bin
+    local t
+    for t in matchobj rules annotate funcmap unitmap survey shuffle mdebug protomap link; do
+        if [ ! -x build/bin/$t.exe ] || [ tools/$t.c -nt build/bin/$t.exe ]; then
+            gcc -O2 -Wall -Wno-unused-result -fno-strict-aliasing -o build/bin/$t.exe tools/$t.c || exit 2
+        fi
+    done
+}
+
+# compile <src> <outdir> [cpp flags]: preprocess, compile, assemble. Per-unit flags: a `// CFLAGS: ...` line.
+compile() {
+    local src=$1 out=$2 base lang=-lang-c cc1=cc1 flags
+    shift 2
+    base=$out/$(basename "${src%.*}")
+    case $src in *.cpp) lang=-lang-c++; cc1=cc1plus;; esac
+    rm -f "$base.o"
+    flags=$(sed -n 's|^// CFLAGS: *||p' "$src" | head -1)
+    "$CC_DIR/cpp.exe" $lang -nostdinc -I include -D__GNUC__=2 -D__GNUC_MINOR__=95 -Dmips -DMIPSEL -DR5900 \
+        -D__mips=3 -D__mips64 -D__mips_eabi -D__mips_single_float "$@" "$src" "$base.i" &&
+    "$CC_DIR/$cc1.exe" "$base.i" -quiet -mel ${flags:-$CFLAGS} -Wall -o "$base.s" 2> "$base.log"
+    local rc=$?
+    grep -vE '^[^:]*: (In|At) |^$' "$base.log" 2>/dev/null
+    [ $rc = 0 ] && "$CC_DIR/ps2eeas.exe" -G8 -o "$base.o" "$base.s" && [ -s "$base.o" ] && return 0
+    echo "FAILED to compile $src" >&2
+    return 1
+}
+export -f compile
+
+compile_all() {                                       # <outdir> [cpp flags]
+    local out=$1; shift
+    mkdir -p "$out"
+    find src -name '*.c' -o -name '*.cpp' | sort > "$out/units.txt"
+    [ -s "$out/units.txt" ] || { echo "no units in src/" >&2; return 2; }
+    xargs -P 12 -I{} bash -c 'compile "$@"' _ {} "$out" "$@" < "$out/units.txt"
+}
+
+objects() { sed -E 's|.*/||; s|\.[a-z]+$|.o|; s|^|'"$1"'/|' "$1/units.txt"; }
+
+matchobj() {                                          # the functions marked ORIGINAL-ASM are compared, and counted apart
+    mkdir -p build
+    grep -rhoE '^// ORIGINAL-ASM: \w+' src | awk '{ print $3 }' | tr -d '\r' > build/asm.txt
+    build/bin/matchobj.exe -a build/asm.txt -r "$RETAIL" -f config/functions.csv -s config/symbols.txt "$@"
+}
+
+unit_of() { find src -name "$(basename "${1%.*}").c" -o -name "$(basename "${1%.*}").cpp" | head -1; }
+
+link_objects() {                                      # <object dir>: assembles the VU programs there, and links the executable; the report goes to report.txt
+    local f
+    for f in $(find src -name '*.dsm'); do "$DVP_AS" -I "$(dirname "$f")" -o "$1/$(basename "${f%.dsm}").o" "$f" || return 1; done
+    find src -name '*.c' -o -name '*.cpp' -o -name '*.dsm' > "$1/sources.txt"
+    build/bin/link.exe -r "$RETAIL" -s config/symbols.txt -d "$1" -u "$1/sources.txt" -o "$1/linked.elf" -m "$1/map.txt" config/link.txt > "$1/report.txt"
+}
+
+address_of() {
+    case $1 in
+        0x*) printf '0x%06x\n' "$1";;
+        *) local h; h=$(sed -nE "s/^$1 *= *(0x[0-9a-fA-F]+).*/\1/p" config/symbols.txt | head -1)
+           [ -n "$h" ] && printf '0x%06x\n' "$h";;            # lower case: 47 entries are written 0x15B348
+    esac
+}
+
+listing() {
+    [ -s build/text.ann ] && [ build/text.ann -nt build/bin/annotate.exe ] && return
+    "$OBJDUMP" -d --section=.text "$RETAIL" 2>/dev/null | build/bin/annotate.exe "$RETAIL" config/functions.csv | tr -d '\r' > build/text.ann
+}
+
+name_addresses() {                                    # replace known addresses by their names
+    awk 'FILENAME != "-" { if (match($0, /^[A-Za-z_0-9]+ *= *0x[0-9a-fA-F]+/)) { split($0, p, /[ =;]+/); n[tolower(p[2])] = p[1] } next }
+         { if (match($0, /0x[0-9a-f]{6}/)) { a = substr($0, RSTART, 6 + 2); if (a in n) sub(a, a " <" n[a] ">") } print }' config/symbols.txt -
+}
+
+relative() {                                          # branch targets relative to the branch, and no addresses: two listings can be aligned
+    perl -ne 's/\r//; if (/^\s*([0-9a-f]+):\s*(.*)$/) { my ($a, $t) = (hex $1, $2); $t =~ s{^(b(?!reak)\S*\s.*?)0x([0-9a-f]+)$}{$1 . sprintf(".%+d", (hex($2) - $a) / 4)}e; print "$t\n" }'
+}
+
+cmd=$1; [ $# -gt 0 ] && shift
+tools
+case $cmd in
+build)                                                # compile everything (parked functions too), compare, check rules
+    rm -rf build/obj; compile_all build/obj -DNON_MATCHING || rc=1
+    mapfile -t objs < <(objects build/obj)
+    matchobj "${objs[@]}" > build/match.txt; tail -1 build/match.txt
+    grep -vE '^(MATCH|ASM) ' build/match.txt | sed '$d'
+    build/bin/rules.exe -p build/pending.txt $(find include src -name '*.h' -o -name '*.c' -o -name '*.cpp') > build/rules.txt
+    grep '\[match\]' build/rules.txt | sed '$d'; tail -2 build/rules.txt
+    sort -u build/pending.txt > build/pending.srt
+    awk 'FILENAME == "build/pending.srt" { bad[$1]; next } /^MATCH / { b++; if (!($3 in bad)) g++ } /^ASM / { a++ } END { printf "matched under the rules: %d; bytes matched: %d; original assembly: %d\n", g, b, a }' build/pending.srt build/match.txt
+    exit ${rc:-0};;
+match)                                                # match <unit>: the inner loop
+    u=$(unit_of "$1"); [ -n "$u" ] || { echo "no unit $1" >&2; exit 2; }
+    mkdir -p build/obj; compile "$u" build/obj -DNON_MATCHING || exit 1
+    matchobj "build/obj/$(basename "${u%.*}").o";;
+diff)                                                 # diff <function> [context]: compiled | retail, side by side; with a context, aligned and short
+    u=$(grep -lE "^[A-Za-z].*\b$1\(" $(find src -name '*.c' -o -name '*.cpp') | head -1); [ -n "$u" ] || { echo "no source for $1" >&2; exit 2; }
+    mkdir -p build/obj build/diff; compile "$u" build/obj -DNON_MATCHING || exit 1
+    line=$(matchobj -d "$1" build/diff "build/obj/$(basename "${u%.*}").o" | grep -w -- "$1"); echo "$line"
+    summary() { sed -nE 's/^ *([0-9.]+%) .* \(([0-9]+ vs [0-9]+) insns, (-[0-9]+ \+[0-9]+), registers aside (-[0-9]+ \+[0-9]+),.*/differ: \3 (\2 insns, \1); registers aside: \4/p' <<< "$line"; }
+    a=$(address_of "$1")
+    for s in mine retail; do "$OBJDUMP" -D -b binary -m mips:5900 -EL --adjust-vma="$a" build/diff/$s.bin 2>/dev/null | tail -n +7 | cut -f1,3- | tr '\t' ' ' > build/diff/$s.txt; done
+    if [ -n "$2" ]; then diff -d -U"$2" <(relative < build/diff/mine.txt) <(relative < build/diff/retail.txt) | tail -n +3; summary; exit 0; fi
+    diff -d -y -W 110 -t build/diff/mine.txt build/diff/retail.txt; rc=$?; summary; exit $rc;;
+disasm)                                               # disasm <address|function>: annotated retail assembly
+    listing; a=$(address_of "$1"); [ -n "$a" ] || { echo "unknown: $1" >&2; exit 2; }
+    awk -v h="==== $a ====" '$0 == h { p = 1; print; next } /^====/ { p = 0 } p' build/text.ann | name_addresses;;
+xref)                                                 # xref <address|name>: code that calls, loads or stores it
+    listing; a=$(address_of "$1"); [ -n "$a" ] || { echo "unknown: $1" >&2; exit 2; }
+    awk -v a="$a" '/^====/ { f = $2 } index($0, a) && !/^====/ { print f ": " $0 }' build/text.ann | name_addresses;;
+permute)                                              # permute <function> [rounds]: reorder the statements between //P{ and //P} lines
+    u=$(grep -lE "^[A-Za-z].*\b$1\(" $(find src -name '*.c') | xargs grep -l '//P{' | head -1); [ -n "$u" ] || { echo "no unit with $1 and a //P{ region" >&2; exit 2; }
+    d=build/permute; rm -rf $d; mkdir -p $d; cp "$u" $d/best.src; best=-1
+    for round in $(seq "${2:-30}"); do
+        rm -f $d/v*; build/bin/shuffle.exe $d/best.src $d 24 $RANDOM || exit 2
+        ls $d/v*.c | xargs -P "${JOBS:-12}" -I{} bash -c 'compile {} '$d' -DNON_MATCHING' > /dev/null 2>&1
+        for o in $d/v*.o; do echo "$(matchobj "$o" | awk -v f="$1" '$3 == f { print ($1 == "MATCH" ? 100 : $1 + 0) }') $o"; done | sort -k1,1 -rn > $d/scores.txt
+        read -r score o < $d/scores.txt; [ -n "$o" ] || { echo "nothing compiled" >&2; exit 1; }
+        if awk -v a="$score" -v b="$best" 'BEGIN { exit !(a >= b) }'; then
+            [ "$score" = "$best" ] || echo "round $round: $score%"
+            best=$score; cp "${o%.o}.c" $d/best.src
+        fi
+        [ "$best" = 100 ] && break
+    done
+    echo "best $best%: $d/best.src"; diff <(tr -d '\r' < "$u") <(tr -d '\r' < $d/best.src);;
+try)                                                  # try <file.c> <function> [top] [max] [from to]: score every form with {{a||b}}; -d <function> <n>: diff one
+    . tools/try.sh;;
+rules)                                                # rules [<unit>]: [match] findings block; provisional names are only counted
+    if [ -n "$1" ]; then f=$(unit_of "$1"); else f=$(find src -name '*.c' -o -name '*.cpp'); fi
+    build/bin/rules.exe $(find include -name '*.h') $f;;
+gate)                                                 # clean rebuild of the claimed matches; the patched image must hash to retail
+    [ -z "$(git status --porcelain)" ] || { echo "GATE FAILED: the tree is dirty" >&2; exit 1; }
+    [ "$(sha1sum < "$RETAIL" | cut -d' ' -f1)" = $RETAIL_SHA1 ] || { echo "GATE FAILED: orig/ is not the retail executable" >&2; exit 1; }
+    rm -rf build/gate; compile_all build/gate > build/gate.log 2>&1 || { cat build/gate.log; echo "GATE FAILED: compile errors" >&2; exit 1; }
+    mapfile -t objs < <(objects build/gate)
+    matchobj -q -o build/gate/image.elf "${objs[@]}" > build/gate/match.txt; rc=$?
+    sha=$(sha1sum build/gate/image.elf | cut -d' ' -f1)
+    [ $rc = 0 ] && [ "$sha" = $RETAIL_SHA1 ] || { cat build/gate/match.txt; echo "GATE FAILED: image $sha" >&2; exit 1; }
+    link_objects build/gate; rc=$?; linked=$(sha1sum build/gate/linked.elf | cut -d' ' -f1)     # and the same objects, linked, are the retail too
+    [ $rc = 0 ] && [ "$linked" = $RETAIL_SHA1 ] || { cat build/gate/report.txt; echo "GATE FAILED: linked executable $linked" >&2; exit 1; }
+    ok="$(tail -1 build/gate/match.txt); image $sha; linked: $(awk '$1 == "section" { for (i = 2; i <= NF; i++) h[i] = $i } $1 == "all" { for (i = 2; i <= NF; i++) if ($i) printf "%s%s %s", s, $i, h[i], s = ", " }' build/gate/report.txt)"
+    echo "GATE OK: $ok";;
+link)                                                 # the whole executable, from the source, config/link.txt and blocks of the retail: where each byte comes from
+    rm -rf build/link; compile_all build/link > build/link.log 2>&1 || { cat build/link.log; exit 1; }
+    link_objects build/link; rc=$?
+    for k in $(grep -oE '^[A-Z]+ ' build/link/report.txt | sort -u); do n=$(grep -c "^$k " build/link/report.txt); grep "^$k " build/link/report.txt | head -5; [ "$n" -le 5 ] || echo "       ... $n of $k: build/link/report.txt"; done
+    grep -vE '^[A-Z]+ ' build/link/report.txt; exit $rc;;
+survey)                                               # survey clones|progress|asm: what to work on next (after a build)
+    build/bin/survey.exe "$RETAIL" config/functions.csv config/symbols.txt build/match.txt "${1:-progress}";;
+symbols)                                              # symbols [<branch> [<base>]]: sort config/symbols.txt by address, no repeats; after rebasing
+                                                      # <branch> onto main, also drop the names that either side had renamed
+    mkdir -p build; : > build/renamed
+    if [ -n "$1" ]; then
+        names() { git show "$1:config/symbols.txt" | awk -F' = ' '/^[A-Za-z_]/ { print $1 }' | sort; }
+        base=${2:-$(git merge-base main "$1")}        # give the old base when <branch> is rebased already
+        names "$base" > build/base.names
+        { names main | comm -23 build/base.names -; names "$1" | comm -23 build/base.names -; } | sort -u > build/renamed
+    fi
+    { grep '^//' config/symbols.txt
+      awk -F' = ' 'FILENAME == "build/renamed" { d[$1]; next } !($1 in d)' build/renamed config/symbols.txt | grep -v '^//' | tr -d '\r' |
+          grep . | sed -E 's|= 0x[0-9A-Fa-f]+|\L&|' | sort -t= -k2,2 -k1,1 -u; } > build/symbols.txt && cp build/symbols.txt config/symbols.txt;;
+proto)                                                # proto <function|0xaddr> [context] | type <name> | var <name> | map: the
+                                                      # debug prototype's counterpart (nothing is renamed)
+    [ -s "$PROTO_ELF" ] || { echo "set PROTO_ELF to the executable of a prototype that has debug information" >&2; exit 2; }
+    if [ "$1" = map ] || [ ! -s build/proto/map.txt ] || [ build/proto/map.txt -ot build/bin/protomap.exe ] ||
+       [ build/proto/map.txt -ot build/bin/mdebug.exe ] || [ build/proto/map.txt -ot config/functions.csv ]; then
+        mkdir -p build/proto
+        # names.txt: the functions whose opening comment says `(prototype name)`, or `(prototype name; ...)`. It is
+        # made here only: after a name changes, run `./dc proto map`
+        perl -e 'open my $m, "<", "config/symbols.txt"; my %a; while (<$m>) { $a{$1} = $2 if /^(\w+) *= *(0x[0-9a-fA-F]+)/ } undef $/;
+            for (glob "src/*/*.c") { open my $f, "<", $_; my $t = <$f>; $t =~ s/\r//g;
+                while ($t =~ m{(/\*(?:[^*]|\*(?!/))*\*/)\n(?:static )?(?:const )?\w[\w *]*?\b(\w+)\([^;\{]*\) \{\n}g) {
+                    my ($c, $n) = (join(" ", split /[\s*]+/, $1), $2);
+                    print "$a{$n} $n\n" if $a{$n} && $c =~ /\(prototype name[);,]/ } }' > build/proto/names.txt
+        [ "$(sha1sum < "$PROTO_ELF" | cut -d' ' -f1)" = $PROTO_APR14_SHA1 ] || : > build/proto/names.txt
+        build/bin/mdebug.exe "$PROTO_ELF" funcs > build/proto/funcs.txt &&
+        build/bin/protomap.exe "$RETAIL" config/functions.csv "$PROTO_ELF" build/proto/funcs.txt build/proto/globals.txt \
+            build/proto/names.txt > build/proto/map.txt 2> build/proto/summary.txt || exit 2
+        [ "$1" = map ] && { cat build/proto/summary.txt; echo "build/proto/map.txt, build/proto/globals.txt"; exit; }
+    fi
+    case $1 in type|var|lines) build/bin/mdebug.exe "$PROTO_ELF" "$1" "$2"; exit;; esac
+    a=$(address_of "$1"); [ -n "$a" ] || { echo "unknown: $1" >&2; exit 2; }
+    read -r ra rs pa ps name file method conf sim flags < <(awk -v a="$a" '$1 == a' build/proto/map.txt)
+    [ -n "$ra" ] || { echo "$a does not start a function of config/functions.csv" >&2; exit 2; }
+    if [ "$pa" = - ]; then echo "$1 ($ra, size $rs): no counterpart in the prototype"; exit 1; fi
+    echo "$1 ($ra, size $rs) = prototype $name ($pa, size $ps): $method, $conf confidence, similarity $sim, flags $flags"
+    build/bin/mdebug.exe "$PROTO_ELF" func "$pa"; echo
+    norm() {                                          # mnemonic and operands; calls by prototype name, branches relative
+        perl -e 'my ($side, %name) = shift; open my $m, "<", "build/proto/map.txt"; while (<$m>) { my @f = split; $name{hex $f[0]} = $f[4] if $f[4] ne "-" }
+            open my $s, "<", "config/symbols.txt"; while (<$s>) { $name{hex $2} //= "[$1]" if /^(\w+) *= *0x([0-9a-fA-F]+)/ }
+            while (<STDIN>) { s/\r//; next unless /^\s*([0-9a-f]+):\s+[0-9a-f]{8}\s+(\S+)\s*(.*?)\s*$/; my ($a, $op, $x) = (hex $1, $2, $3);
+                if ($op =~ /^(jal|j)$/ && $x =~ /^(?:0x)?([0-9a-f]+)(?:\s+<([^>+]+)(\+[^>]*)?>)?$/) {
+                    my $n = $side eq "p" ? ($3 ? undef : $2) : $name{hex $1};
+                    if (defined $n) { $x = $n } elsif ($op eq "j") { $x = sprintf(".%+d", (hex($1) - $a) / 4) } }
+                elsif ($op =~ /^b(?!reak)/ && $x =~ /^(.*?)(?:0x)?([0-9a-f]+)(?:\s+<[^>]*>)?$/) { $x = $1 . sprintf(".%+d", (hex($2) - $a) / 4) }
+                print "$op $x\n" }' "$1"
+    }
+    "$OBJDUMP" -d --start-address="$ra" --stop-address=$((ra + rs)) "$RETAIL" 2>/dev/null | norm r > build/proto/retail.txt
+    "$OBJDUMP" -d --start-address="$pa" --stop-address=$((pa + ps)) "$PROTO_ELF" 2>/dev/null | norm p > build/proto/proto.txt
+    echo "retail (calls by prototype name, [ours] when unpaired) | prototype"
+    if [ -n "$2" ]; then diff -U"$2" build/proto/retail.txt build/proto/proto.txt | tail -n +3; exit 0; fi
+    diff -y -W 110 -t build/proto/retail.txt build/proto/proto.txt; exit 0;;
+maps)                                                 # regenerate config/functions.csv and config/units.csv
+    build/bin/funcmap.exe "$RETAIL" > config/functions.csv && build/bin/unitmap.exe "$RETAIL" config/functions.csv > config/units.csv;;
+*)  sed -nE 's/^([a-z]+)\) *#? ?(.*)$/  \1\t\2/p' "$0"; exit 2;;
+esac

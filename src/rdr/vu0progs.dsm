@@ -1,0 +1,92 @@
+; vu0progs.dsm -- the programs that VU0 runs for the renderer
+;
+; Each symbol here is a DMA chain that Vu0_LoadMicrocode() of vu0.c sends: a tag that ends it, and the code,
+; which goes to address 0 of VU0. Only one of the five is there at a time. The names, of the symbols and of
+; the file, are of the prototype, where the .vsm files were also apart. (prototype name)
+;
+; The EE starts a program with `vcallms`, which takes the address in bytes that the comment of each entry
+; gives, and exchanges registers with it: vf01 is $vf1 there, and vi01 $vi1. All the callers do the same: the
+; EE loads a group of vertices, starts a program for it, and while VU0 works stores the group before and loads
+; the next one, in registers that the program does not touch. So most programs come in pairs, equal but for
+; the registers.
+;
+; How to read the .vsm files: each line has the two instructions of a pair, which run together. The left one
+; is for the four numbers of a vector, and the right one for memory, integers, divisions and branches. [e]
+; ends the program after the pair that follows it, and the pair after a branch always runs.
+;
+; A vector is ready four cycles after the pair that makes it or loads it, and a pair that needs it sooner
+; waits. Nothing waits for the other results, and a pair that comes too soon gets the one before: Q has that
+; of `div` after 7 cycles, and that of `rsqrt`, which divides by a root, after 13. The MAC flags, which say
+; which numbers of a result are negative, come after four. `loi` puts a number in the register I.
+;
+; vf00 is always (0, 0, 0, 1). A letter at the end of a register, as in vf10x, takes that number of it for all
+; four. A product of a vertex and a matrix is four lines, and ACC holds the sum:
+;
+;     mulax   row 0 * v.x
+;     madday  + row 1 * v.y
+;     maddaz  + row 2 * v.z
+;     maddw   + row 3 * vf00.w, which is 1
+
+    .global Rdr_VU0Mpg
+    .global Rdr_VU0MpgSkin
+    .global Rdr_VU0MpgSkinLight
+    .global Rdr_VU0MpgDSV
+    .global Rdr_VU0MpgBillboard
+
+    .section .vutext, "ax"
+    .align 4
+
+; Models without bones
+Rdr_VU0Mpg:
+    DMAend *
+    vifnop
+    MPG 0, *
+    .include "vulight.vsm"
+    .include "vutexgen.vsm"
+    .EndMPG
+    vifnop
+    vifnop
+    .EndDmaData
+
+; Models with bones. Their light is apart: the matrices of vutexgenskin.vsm, those of vuskin.vsm and those of
+; the light all go to address 0 of the memory of VU0
+Rdr_VU0MpgSkin:
+    DMAend *
+    vifnop
+    MPG 0, *
+    .include "vutexgenskin.vsm"
+    .include "vuskin.vsm"
+    .EndMPG
+    vifnop
+    vifnop
+    .EndDmaData
+
+Rdr_VU0MpgSkinLight:
+    DMAend *
+    vifnop
+    MPG 0, *
+    .include "vulightskin.vsm"
+    .EndMPG
+    vifnop
+    vifnop
+    .EndDmaData
+
+; Shadows
+Rdr_VU0MpgDSV:
+    DMAend *
+    vifnop
+    MPG 0, *
+    .include "vudsv.vsm"
+    .EndMPG
+    vifnop
+    vifnop
+    .EndDmaData
+
+; Billboards
+Rdr_VU0MpgBillboard:
+    DMAend *
+    vifnop
+    MPG 0, *
+    .include "vubillboardup.vsm"
+    .EndMPG
+    .EndDmaData

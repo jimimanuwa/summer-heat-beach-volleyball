@@ -1,0 +1,224 @@
+// link.txt -- the sections of the executable, and the link order of the game: see tools/link.c, and `./dc link`
+
+// What the script of the original linker must have had: where the program goes, and its sections, in the order of their
+// headers. The numbers are the alignment of the start. Where it says 128, the retail allows 64 too: in the prototype,
+// .data, .sdata and .sbss start where 64 would not put them. guess: 128 for the others also. The sections are the same
+// there, but .sdata and .sbss come before .bss, and .stack is the last that has an address, with twice the size
+base 0x100000
+section .text            128
+section .vutext          16
+section .reginfo
+section .DVP.overlay
+section .data            128
+section .vudata          1
+section .rodata          128
+section .stack           128 0x10000    // for SetupThread() of crt0. Nothing loads it, and .bss starts a new segment
+section .bss             128
+section .vubss           1
+section .sbss            128
+section .sdata           128
+section .DVP.ovlytab
+section .DVP.ovlystrtab
+section .shstrtab
+gp .sbss 0x7ff0                         // the first of the small sections, here and in the prototype
+
+// What the headers of the retail say because of objects of Sony's, which we only have as blocks
+library entry 0x100008                  // _start, of crt0
+library align .text 64                  // no unit of the game asks for more than 8
+library registers 0x04000000            // $k0: only a routine of the libraries uses it, at 0x21d180
+
+// The units are in the order of their code in the retail. A block is there only where something is missing before the
+// next unit: it shrinks and goes as the source grows. It says where it starts, so that nothing can go missing behind
+// it. `crt0` is Sony's start-up code, and its variables
+
+// The programs of the vector units, from the .dsm files of src/rdr. They only have .vutext. The names of the
+// .DVP.overlay sections have a line of the source, which is the retail's word, since ours has other comments, and a
+// hash of its path. A hash can only deny a path: many others have the same one, and only the last 32 letters count.
+//
+// The debug information of the prototype has all these files in C:\code\ps2\rdr\src\. With that, the four included
+// ones where a part begins give the hash of the retail. The three that the assembler was given do not: something else
+// was before their names, with the same value in the three. guess: `..\rdr\src\`, which gives the three hashes, since
+// the .c files of the prototype have `../rdr/src/`
+vustartframe
+    overlay ..\rdr\src\rdr_startframe.vsm            37
+vu0progs
+    overlay ..\rdr\src\rdr_vu0_progs.vsm             33
+    overlay C:\code\ps2\rdr\src\rdr_vutexgen.vsm     267
+    overlay ..\rdr\src\rdr_vu0_progs.vsm             44
+    overlay C:\code\ps2\rdr\src\rdr_vuskin.vsm       223
+    overlay ..\rdr\src\rdr_vu0_progs.vsm             55
+    overlay C:\code\ps2\rdr\src\rdr_vulightskin.vsm  738
+    overlay ..\rdr\src\rdr_vu0_progs.vsm             65
+    overlay C:\code\ps2\rdr\src\rdr_vudsv.vsm        465
+    overlay ..\rdr\src\rdr_vu0_progs.vsm             75
+vushape
+    overlay ..\rdr\src\rdr_vushape.vsm               127
+    overlay ..\rdr\src\rdr_vushape.vsm               512
+    overlay ..\rdr\src\rdr_vushape.vsm               874
+    overlay ..\rdr\src\rdr_vushape.vsm               1255
+    overlay ..\rdr\src\rdr_vushape.vsm               1612
+    overlay ..\rdr\src\rdr_vushape.vsm               2029
+    overlay ..\rdr\src\rdr_vushape.vsm               2477
+    overlay ..\rdr\src\rdr_vushape.vsm               2943
+
+block .text   0x100000 0x1000c0 library crt0
+block .bss    0x397080 0x397200 library crt0
+main
+load
+sand
+gamedraw
+link
+ai
+aicover
+aihit
+aiserve
+planim
+animevent
+arcade
+ball
+cameras
+cheat
+collision
+crowd
+house
+profile
+startmenu
+plhold
+vbfe
+fx
+effect
+game
+stats
+hud
+icecourt
+plrun
+controls
+marks
+igmenu
+nerd
+net
+sway
+animobj
+pausemenu
+accessory
+player
+plblock
+plhit
+plstep
+plserve
+plpick
+plattack
+subskel
+replay
+vibrate
+sound
+picture
+script
+fsm
+match
+tutserve
+tutmove
+tutpass
+tutset
+tutattack
+tutblock
+tutspike
+bowls
+nerdsmash
+plmatch
+pltutserve
+pltutmove
+pltutpass
+pltutset
+pltutattack
+pltutblock
+pltutspike
+plbowls
+plnerdsmash
+plcond
+subgame
+tutorial1
+zone
+team
+tour
+umpire
+wind
+mem
+timer
+res
+stream
+inp
+pad
+cr
+geom
+rdr
+alpha
+bb
+cloth
+cull
+dsv
+prim
+flare
+camera
+viewport
+texman
+gspacket
+shape
+vu0
+skin
+fnt
+screen
+rdrmem
+light
+rdrfx
+strip
+sjis
+mcard
+cardsys
+cardslot
+vbpart
+vbsystem
+gamecam
+path
+spline
+vec
+quat
+decompose
+anim
+pathdraw
+snd
+oneshot
+mpegmain
+audiodec
+disp
+read
+readbuf
+block .sdata  0x3c497c 0x3c4988 missing     // zeros. guess: "", a string of disp, read or readbuf that no code uses
+strfile
+vibuf
+videodec
+vobuf
+feck
+fefuncs
+fehouse
+feckdraw
+fetable
+menu
+object
+pool
+invaders
+catch
+golf
+flood
+mcmenu
+block .text   0x1f3be0 0x21ef38 library
+block .data   0x37adc0 0x37ea5c library
+block .rodata 0x384620 0x387050 library
+block .bss    0x3bb9b0 0x3c3dec library
+block .sbss   0x3c3e58 0x3c3e6c library
+block .sdata  0x3c4af8 0x3c4b00 library
+// Behind _end, where the heap begins (Mem_Init): the pictures that main.c shows while the game starts
+block .sdata  0x3c4b00 0x3c6b00 picture nothing but zeros
+block .sdata  0x3c6b00 0x406f50 picture g_legalTexture
+block .sdata  0x406f50 0x4473a0 picture g_studioTexture
+block .sdata  0x4473a0 0x4873f0 picture g_publisherTexture

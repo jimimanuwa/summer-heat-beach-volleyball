@@ -1,0 +1,595 @@
+; vudsv.vsm -- stretches a model away from the sun, into the volume of its shadow
+;
+; For Rdr_DSVShapeProc() and Rdr_DSVSkinProc() of dsv.c, four vertices in each run. The name of the file and
+; every label are of the prototype. (prototype name)
+;
+; Each vertex goes to the world, then away from the sun, and then to the GS:
+;
+;     world   = (v.x, v.y, v.z, 1) * matrix
+;     away    = world - sun
+;     height  = 0.54 if the normal faces the sun, and -0.54 if it does not
+;     moved   = world + away * max((world.y - height) / sun.y, 0)
+;     out     = (moved.x, moved.y, moved.z, 1) * camera matrix
+;
+; If the sun is much higher than the vertex, `moved` is where the ray from the sun through the vertex gets
+; down to `height`: the exact divisor is sun.y - world.y. A vertex that is under that height already stays
+; where it is. So what the sun lights of the model becomes an almost flat lid, 0.54 metres above y = 0, and
+; the other side one as far below it. In the .dsv files each face has vertices of its own, all with the normal
+; of the face, and between the faces there are triangles without area. Where one face goes to the lid above
+; and the next one to the lid below, those open, and are the sides of the volume. guess: y = 0 is the ground,
+; and the volume is thin to mark the ground, and little of what stands on it.
+;
+;     vf31        x, y and z: the sun (its x and z are halved in dsv.c). w: -0.54
+;     vf01-vf04   the vertices of one group, in and out. Their w stays as it came
+;     vf09-vf12   the normals of that group
+;     vf05-vf08   the same for the other group, which the EE stores and loads while the first is worked on
+;     vf13-vf16
+
+    .equ CAMERA_MATRIX, 252                 ; where Dsv_LoadBones() puts it: the last four quadwords of VU0
+    .equ MAC_SIGN_X, 0x80                   ; of the MAC flags: x of the result is negative
+
+; vcallms 0x000: a model without bones, vf01 to vf04 and vf09 to vf12
+;
+;     vf17-vf20   the matrix of the model, from VU0_LOAD_VECTOR_AND_PAIR of vu0asm.h
+;     vf21-vf24   that of the camera
+;
+; world = (v.x, v.y, v.z, 1) * matrix. The division is 1 / sun.y
+Rdr_DSVShapeEntry1:
+    mulax.xyzw  ACC, vf17, vf01x      nop
+    madday.xyzw ACC, vf18, vf01y      nop
+    maddaz.xyzw ACC, vf19, vf01z      nop
+    maddw.xyz   vf01, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf02x      div     Q, vf00w, vf31y
+    madday.xyzw ACC, vf18, vf02y      nop
+    maddaz.xyzw ACC, vf19, vf02z      nop
+    maddw.xyz   vf02, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf03x      nop
+    madday.xyzw ACC, vf18, vf03y      nop
+    maddaz.xyzw ACC, vf19, vf03z      nop
+    maddw.xyz   vf03, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf04x      nop
+    madday.xyzw ACC, vf18, vf04y      nop
+    maddaz.xyzw ACC, vf19, vf04z      nop
+    maddw.xyz   vf04, vf20, vf00w     nop
+
+    ; The normal in the world: only turned
+    mulax.xyzw  ACC, vf17, vf09x      nop
+    madday.xyzw ACC, vf18, vf09y      nop
+    maddz.xyzw  vf09, vf19, vf09z     nop
+
+    mulax.xyzw  ACC, vf17, vf10x      nop
+    madday.xyzw ACC, vf18, vf10y      nop
+    maddz.xyzw  vf10, vf19, vf10z     nop
+
+    mulax.xyzw  ACC, vf17, vf11x      nop
+    madday.xyzw ACC, vf18, vf11y      nop
+    maddz.xyzw  vf11, vf19, vf11z     nop
+
+    mulax.xyzw  ACC, vf17, vf12x      nop
+    madday.xyzw ACC, vf18, vf12y      nop
+    maddz.xyzw  vf12, vf19, vf12z     nop
+
+    ; vf25 to vf28: away = world - sun
+    sub.xyz     vf25, vf01, vf31      nop
+    sub.xyz     vf26, vf02, vf31      nop
+    sub.xyz     vf27, vf03, vf31      nop
+    sub.xyz     vf28, vf04, vf31      nop
+
+    ; normal . away, in x
+    mul.xyz     vf09, vf09, vf25      nop
+    mul.xyz     vf10, vf10, vf26      nop
+    mul.xyz     vf11, vf11, vf27      nop
+    mul.xyz     vf12, vf12, vf28      nop
+
+    addy.x      vf09, vf09, vf09y     nop
+    addy.x      vf10, vf10, vf10y     nop
+    addy.x      vf11, vf11, vf11y     nop
+    addy.x      vf12, vf12, vf12y     nop
+
+    addz.x      vf09, vf09, vf09z     nop
+    addz.x      vf10, vf10, vf10z     nop
+    addz.x      vf11, vf11, vf11z     nop
+    addz.x      vf12, vf12, vf12z     iaddiu  vi13, vi00, MAC_SIGN_X
+
+    ; The MAC flags of each sum come out four cycles after it. If the product is negative, the normal faces
+    ; the sun
+    nop                               fmand   vi09, vi13
+    nop                               fmand   vi10, vi13
+    nop                               fmand   vi11, vi13
+    nop                               fmand   vi12, vi13
+
+    ; y = world.y - height. Both cases are here: the first line is in the delay slot of the branch and
+    ; always runs, and the second one takes its place if the branch is not taken
+    nop                               ibeq    vi09, vi13, skip1
+    addw.y      vf09, vf01, vf31w     nop
+    subw.y      vf09, vf01, vf31w     nop
+
+skip1:
+    nop                               ibeq    vi10, vi13, skip2
+    addw.y      vf10, vf02, vf31w     nop
+    subw.y      vf10, vf02, vf31w     nop
+
+skip2:
+    nop                               ibeq    vi11, vi13, skip3
+    addw.y      vf11, vf03, vf31w     nop
+    subw.y      vf11, vf03, vf31w     nop
+
+skip3:
+    nop                               ibeq    vi12, vi13, skip4
+    addw.y      vf12, vf04, vf31w     nop
+    subw.y      vf12, vf04, vf31w     nop
+
+; y = max((world.y - height) / sun.y, 0)
+skip4:
+    mulq.y      vf09, vf09, Q         nop
+    mulq.y      vf10, vf10, Q         nop
+    mulq.y      vf11, vf11, Q         nop
+    mulq.y      vf12, vf12, Q         nop
+
+    max.y       vf09, vf09, vf00      nop
+    max.y       vf10, vf10, vf00      nop
+    max.y       vf11, vf11, vf00      nop
+    max.y       vf12, vf12, vf00      nop
+
+    ; moved = world + away * y
+    muly.xyz    vf25, vf25, vf09y     nop
+    muly.xyz    vf26, vf26, vf10y     nop
+    muly.xyz    vf27, vf27, vf11y     nop
+    muly.xyz    vf28, vf28, vf12y     nop
+
+    add.xyz     vf01, vf01, vf25      nop
+    add.xyz     vf02, vf02, vf26      nop
+    add.xyz     vf03, vf03, vf27      nop
+    add.xyz     vf04, vf04, vf28      nop
+
+    ; out = (moved.x, moved.y, moved.z, 1) * camera matrix
+    mulax.xyzw  ACC, vf21, vf01x      nop
+    madday.xyzw ACC, vf22, vf01y      nop
+    maddaz.xyzw ACC, vf23, vf01z      nop
+    maddw.xyz   vf01, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf02x      nop
+    madday.xyzw ACC, vf22, vf02y      nop
+    maddaz.xyzw ACC, vf23, vf02z      nop
+    maddw.xyz   vf02, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf03x      nop
+    madday.xyzw ACC, vf22, vf03y      nop
+    maddaz.xyzw ACC, vf23, vf03z      nop
+    maddw.xyz   vf03, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf04x      nop
+    madday.xyzw ACC, vf22, vf04y      nop
+    maddaz[e].xyzw ACC, vf23, vf04z   nop
+    maddw.xyz   vf04, vf24, vf00w     nop
+
+; vcallms 0x2E0: the same for vf05 to vf08 and vf13 to vf16
+;
+; world = (v.x, v.y, v.z, 1) * matrix. The division is 1 / sun.y
+Rdr_DSVShapeEntry2:
+    mulax.xyzw  ACC, vf17, vf05x      nop
+    madday.xyzw ACC, vf18, vf05y      nop
+    maddaz.xyzw ACC, vf19, vf05z      nop
+    maddw.xyz   vf05, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf06x      div     Q, vf00w, vf31y
+    madday.xyzw ACC, vf18, vf06y      nop
+    maddaz.xyzw ACC, vf19, vf06z      nop
+    maddw.xyz   vf06, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf07x      nop
+    madday.xyzw ACC, vf18, vf07y      nop
+    maddaz.xyzw ACC, vf19, vf07z      nop
+    maddw.xyz   vf07, vf20, vf00w     nop
+
+    mulax.xyzw  ACC, vf17, vf08x      nop
+    madday.xyzw ACC, vf18, vf08y      nop
+    maddaz.xyzw ACC, vf19, vf08z      nop
+    maddw.xyz   vf08, vf20, vf00w     nop
+
+    ; The normal in the world
+    mulax.xyzw  ACC, vf17, vf13x      nop
+    madday.xyzw ACC, vf18, vf13y      nop
+    maddz.xyzw  vf13, vf19, vf13z     nop
+
+    mulax.xyzw  ACC, vf17, vf14x      nop
+    madday.xyzw ACC, vf18, vf14y      nop
+    maddz.xyzw  vf14, vf19, vf14z     nop
+
+    mulax.xyzw  ACC, vf17, vf15x      nop
+    madday.xyzw ACC, vf18, vf15y      nop
+    maddz.xyzw  vf15, vf19, vf15z     nop
+
+    mulax.xyzw  ACC, vf17, vf16x      nop
+    madday.xyzw ACC, vf18, vf16y      nop
+    maddz.xyzw  vf16, vf19, vf16z     nop
+
+    ; away = world - sun
+    sub.xyz     vf25, vf05, vf31      nop
+    sub.xyz     vf26, vf06, vf31      nop
+    sub.xyz     vf27, vf07, vf31      nop
+    sub.xyz     vf28, vf08, vf31      nop
+
+    ; normal . away, in x
+    mul.xyz     vf13, vf13, vf25      nop
+    mul.xyz     vf14, vf14, vf26      nop
+    mul.xyz     vf15, vf15, vf27      nop
+    mul.xyz     vf16, vf16, vf28      nop
+
+    addy.x      vf13, vf13, vf13y     nop
+    addy.x      vf14, vf14, vf14y     nop
+    addy.x      vf15, vf15, vf15y     nop
+    addy.x      vf16, vf16, vf16y     nop
+
+    addz.x      vf13, vf13, vf13z     nop
+    addz.x      vf14, vf14, vf14z     nop
+    addz.x      vf15, vf15, vf15z     nop
+    addz.x      vf16, vf16, vf16z     iaddiu  vi13, vi00, MAC_SIGN_X
+
+    ; Negative if the normal faces the sun
+    nop                               fmand   vi09, vi13
+    nop                               fmand   vi10, vi13
+    nop                               fmand   vi11, vi13
+    nop                               fmand   vi12, vi13
+
+    ; y = world.y - height
+    nop                               ibeq    vi09, vi13, skip1_2
+    addw.y      vf13, vf05, vf31w     nop
+    subw.y      vf13, vf05, vf31w     nop
+
+skip1_2:
+    nop                               ibeq    vi10, vi13, skip2_2
+    addw.y      vf14, vf06, vf31w     nop
+    subw.y      vf14, vf06, vf31w     nop
+
+skip2_2:
+    nop                               ibeq    vi11, vi13, skip3_2
+    addw.y      vf15, vf07, vf31w     nop
+    subw.y      vf15, vf07, vf31w     nop
+
+skip3_2:
+    nop                               ibeq    vi12, vi13, skip4_2
+    addw.y      vf16, vf08, vf31w     nop
+    subw.y      vf16, vf08, vf31w     nop
+
+; y = max((world.y - height) / sun.y, 0)
+skip4_2:
+    mulq.y      vf13, vf13, Q         nop
+    mulq.y      vf14, vf14, Q         nop
+    mulq.y      vf15, vf15, Q         nop
+    mulq.y      vf16, vf16, Q         nop
+
+    max.y       vf13, vf13, vf00      nop
+    max.y       vf14, vf14, vf00      nop
+    max.y       vf15, vf15, vf00      nop
+    max.y       vf16, vf16, vf00      nop
+
+    ; moved = world + away * y
+    muly.xyz    vf25, vf25, vf13y     nop
+    muly.xyz    vf26, vf26, vf14y     nop
+    muly.xyz    vf27, vf27, vf15y     nop
+    muly.xyz    vf28, vf28, vf16y     nop
+
+    add.xyz     vf05, vf05, vf25      nop
+    add.xyz     vf06, vf06, vf26      nop
+    add.xyz     vf07, vf07, vf27      nop
+    add.xyz     vf08, vf08, vf28      nop
+
+    ; out = (moved.x, moved.y, moved.z, 1) * camera matrix
+    mulax.xyzw  ACC, vf21, vf05x      nop
+    madday.xyzw ACC, vf22, vf05y      nop
+    maddaz.xyzw ACC, vf23, vf05z      nop
+    maddw.xyz   vf05, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf06x      nop
+    madday.xyzw ACC, vf22, vf06y      nop
+    maddaz.xyzw ACC, vf23, vf06z      nop
+    maddw.xyz   vf06, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf07x      nop
+    madday.xyzw ACC, vf22, vf07y      nop
+    maddaz.xyzw ACC, vf23, vf07z      nop
+    maddw.xyz   vf07, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf08x      nop
+    madday.xyzw ACC, vf22, vf08y      nop
+    maddaz[e].xyzw ACC, vf23, vf08z   nop
+    maddw.xyz   vf08, vf24, vf00w     nop
+
+; vcallms 0x5C0: a model with bones, vf01 to vf04 and vf09 to vf12
+;
+;     vi01-vi04   the matrices of the bones: their addresses in the memory of VU0, which the EE takes
+;                 from the low byte of the w of each normal
+;     vf17-vf20   a matrix, for the first and the third vertex
+;     vf21-vf24   a matrix, for the second and the fourth, and at the end that of the camera
+Rdr_DSVSkinEntry1:
+    nop                               lq.xyzw vf17, 0(vi01)
+    nop                               lq.xyzw vf18, 1(vi01)
+    nop                               lq.xyzw vf19, 2(vi01)
+    nop                               lq.xyzw vf20, 3(vi01)
+
+    ; world = (v.x, v.y, v.z, 1) * matrix, and the normal in the world, one vertex after another. The next
+    ; matrix is loaded meanwhile. The division is 1 / sun.y
+    mulax.xyzw  ACC, vf17, vf01x      lq.xyzw vf21, 0(vi02)
+    madday.xyzw ACC, vf18, vf01y      lq.xyzw vf22, 1(vi02)
+    maddaz.xyzw ACC, vf19, vf01z      lq.xyzw vf23, 2(vi02)
+    maddw.xyz   vf01, vf20, vf00w     lq.xyzw vf24, 3(vi02)
+
+    mulax.xyzw  ACC, vf17, vf09x      div     Q, vf00w, vf31y
+    madday.xyzw ACC, vf18, vf09y      nop
+    maddz.xyzw  vf09, vf19, vf09z     nop
+
+    mulax.xyzw  ACC, vf21, vf02x      lq.xyzw vf17, 0(vi03)
+    madday.xyzw ACC, vf22, vf02y      lq.xyzw vf18, 1(vi03)
+    maddaz.xyzw ACC, vf23, vf02z      lq.xyzw vf19, 2(vi03)
+    maddw.xyz   vf02, vf24, vf00w     lq.xyzw vf20, 3(vi03)
+
+    mulax.xyzw  ACC, vf21, vf10x      nop
+    madday.xyzw ACC, vf22, vf10y      nop
+    maddz.xyzw  vf10, vf23, vf10z     nop
+
+    mulax.xyzw  ACC, vf17, vf03x      lq.xyzw vf21, 0(vi04)
+    madday.xyzw ACC, vf18, vf03y      lq.xyzw vf22, 1(vi04)
+    maddaz.xyzw ACC, vf19, vf03z      lq.xyzw vf23, 2(vi04)
+    maddw.xyz   vf03, vf20, vf00w     lq.xyzw vf24, 3(vi04)
+
+    mulax.xyzw  ACC, vf17, vf11x      nop
+    madday.xyzw ACC, vf18, vf11y      nop
+    maddz.xyzw  vf11, vf19, vf11z     nop
+
+    mulax.xyzw  ACC, vf21, vf04x      nop
+    madday.xyzw ACC, vf22, vf04y      nop
+    maddaz.xyzw ACC, vf23, vf04z      nop
+    maddw.xyz   vf04, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf12x      nop
+    madday.xyzw ACC, vf22, vf12y      nop
+    maddz.xyzw  vf12, vf23, vf12z     nop
+
+    ; away = world - sun
+    sub.xyz     vf25, vf01, vf31      nop
+    sub.xyz     vf26, vf02, vf31      nop
+    sub.xyz     vf27, vf03, vf31      nop
+    sub.xyz     vf28, vf04, vf31      nop
+
+    ; normal . away, in x
+    mul.xyz     vf09, vf09, vf25      nop
+    mul.xyz     vf10, vf10, vf26      nop
+    mul.xyz     vf11, vf11, vf27      nop
+    mul.xyz     vf12, vf12, vf28      nop
+
+    addy.x      vf09, vf09, vf09y     nop
+    addy.x      vf10, vf10, vf10y     nop
+    addy.x      vf11, vf11, vf11y     nop
+    addy.x      vf12, vf12, vf12y     nop
+
+    addz.x      vf09, vf09, vf09z     nop
+    addz.x      vf10, vf10, vf10z     nop
+    addz.x      vf11, vf11, vf11z     nop
+    addz.x      vf12, vf12, vf12z     iaddiu  vi13, vi00, MAC_SIGN_X
+
+    ; Negative if the normal faces the sun
+    nop                               fmand   vi09, vi13
+    nop                               fmand   vi10, vi13
+    nop                               fmand   vi11, vi13
+    nop                               fmand   vi12, vi13
+
+    ; y = world.y - height
+    nop                               ibeq    vi09, vi13, skip1_skin
+    addw.y      vf09, vf01, vf31w     nop
+    subw.y      vf09, vf01, vf31w     nop
+
+skip1_skin:
+    nop                               ibeq    vi10, vi13, skip2_skin
+    addw.y      vf10, vf02, vf31w     nop
+    subw.y      vf10, vf02, vf31w     nop
+
+skip2_skin:
+    nop                               ibeq    vi11, vi13, skip3_skin
+    addw.y      vf11, vf03, vf31w     nop
+    subw.y      vf11, vf03, vf31w     nop
+
+skip3_skin:
+    nop                               ibeq    vi12, vi13, skip4_skin
+    addw.y      vf12, vf04, vf31w     nop
+    subw.y      vf12, vf04, vf31w     nop
+
+; y = max((world.y - height) / sun.y, 0)
+skip4_skin:
+    mulq.y      vf09, vf09, Q         nop
+    mulq.y      vf10, vf10, Q         nop
+    mulq.y      vf11, vf11, Q         nop
+    mulq.y      vf12, vf12, Q         nop
+
+    max.y       vf09, vf09, vf00      nop
+    max.y       vf10, vf10, vf00      nop
+    max.y       vf11, vf11, vf00      nop
+    max.y       vf12, vf12, vf00      nop
+
+    ; moved = world + away * y
+    muly.xyz    vf25, vf25, vf09y     nop
+    muly.xyz    vf26, vf26, vf10y     nop
+    muly.xyz    vf27, vf27, vf11y     nop
+    muly.xyz    vf28, vf28, vf12y     nop
+
+    add.xyz     vf01, vf01, vf25      nop
+    add.xyz     vf02, vf02, vf26      nop
+    add.xyz     vf03, vf03, vf27      nop
+    add.xyz     vf04, vf04, vf28      nop
+
+    ; out = (moved.x, moved.y, moved.z, 1) * camera matrix
+    nop                               lq.xyzw vf21, CAMERA_MATRIX(vi00)
+    nop                               lq.xyzw vf22, CAMERA_MATRIX+1(vi00)
+    nop                               lq.xyzw vf23, CAMERA_MATRIX+2(vi00)
+    nop                               lq.xyzw vf24, CAMERA_MATRIX+3(vi00)
+
+    mulax.xyzw  ACC, vf21, vf01x      nop
+    madday.xyzw ACC, vf22, vf01y      nop
+    maddaz.xyzw ACC, vf23, vf01z      nop
+    maddw.xyz   vf01, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf02x      nop
+    madday.xyzw ACC, vf22, vf02y      nop
+    maddaz.xyzw ACC, vf23, vf02z      nop
+    maddw.xyz   vf02, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf03x      nop
+    madday.xyzw ACC, vf22, vf03y      nop
+    maddaz.xyzw ACC, vf23, vf03z      nop
+    maddw.xyz   vf03, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf04x      nop
+    madday.xyzw ACC, vf22, vf04y      nop
+    maddaz[e].xyzw ACC, vf23, vf04z   nop
+    maddw.xyz   vf04, vf24, vf00w     nop
+
+; vcallms 0x8E0: the same for vf05 to vf08 and vf13 to vf16, with the bones in vi05 to vi08. Here it is vf25
+; to vf28 that hold the matrix of the first and the third vertex
+Rdr_DSVSkinEntry2:
+    nop                               lq.xyzw vf25, 0(vi05)
+    nop                               lq.xyzw vf26, 1(vi05)
+    nop                               lq.xyzw vf27, 2(vi05)
+    nop                               lq.xyzw vf28, 3(vi05)
+
+    ; world = (v.x, v.y, v.z, 1) * matrix, and the normal in the world. The division is 1 / sun.y
+    mulax.xyzw  ACC, vf25, vf05x      lq.xyzw vf21, 0(vi06)
+    madday.xyzw ACC, vf26, vf05y      lq.xyzw vf22, 1(vi06)
+    maddaz.xyzw ACC, vf27, vf05z      lq.xyzw vf23, 2(vi06)
+    maddw.xyz   vf05, vf28, vf00w     lq.xyzw vf24, 3(vi06)
+
+    mulax.xyzw  ACC, vf25, vf13x      div     Q, vf00w, vf31y
+    madday.xyzw ACC, vf26, vf13y      nop
+    maddz.xyzw  vf13, vf27, vf13z     nop
+
+    mulax.xyzw  ACC, vf21, vf06x      lq.xyzw vf25, 0(vi07)
+    madday.xyzw ACC, vf22, vf06y      lq.xyzw vf26, 1(vi07)
+    maddaz.xyzw ACC, vf23, vf06z      lq.xyzw vf27, 2(vi07)
+    maddw.xyz   vf06, vf24, vf00w     lq.xyzw vf28, 3(vi07)
+
+    mulax.xyzw  ACC, vf21, vf14x      nop
+    madday.xyzw ACC, vf22, vf14y      nop
+    maddz.xyzw  vf14, vf23, vf14z     nop
+
+    mulax.xyzw  ACC, vf25, vf07x      lq.xyzw vf21, 0(vi08)
+    madday.xyzw ACC, vf26, vf07y      lq.xyzw vf22, 1(vi08)
+    maddaz.xyzw ACC, vf27, vf07z      lq.xyzw vf23, 2(vi08)
+    maddw.xyz   vf07, vf28, vf00w     lq.xyzw vf24, 3(vi08)
+
+    mulax.xyzw  ACC, vf25, vf15x      nop
+    madday.xyzw ACC, vf26, vf15y      nop
+    maddz.xyzw  vf15, vf27, vf15z     nop
+
+    mulax.xyzw  ACC, vf21, vf08x      nop
+    madday.xyzw ACC, vf22, vf08y      nop
+    maddaz.xyzw ACC, vf23, vf08z      nop
+    maddw.xyz   vf08, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf16x      nop
+    madday.xyzw ACC, vf22, vf16y      nop
+    maddz.xyzw  vf16, vf23, vf16z     nop
+
+    ; away = world - sun
+    sub.xyz     vf25, vf05, vf31      nop
+    sub.xyz     vf26, vf06, vf31      nop
+    sub.xyz     vf27, vf07, vf31      nop
+    sub.xyz     vf28, vf08, vf31      nop
+
+    ; normal . away, in x
+    mul.xyz     vf13, vf13, vf25      nop
+    mul.xyz     vf14, vf14, vf26      nop
+    mul.xyz     vf15, vf15, vf27      nop
+    mul.xyz     vf16, vf16, vf28      nop
+
+    addy.x      vf13, vf13, vf13y     nop
+    addy.x      vf14, vf14, vf14y     nop
+    addy.x      vf15, vf15, vf15y     nop
+    addy.x      vf16, vf16, vf16y     nop
+
+    addz.x      vf13, vf13, vf13z     nop
+    addz.x      vf14, vf14, vf14z     nop
+    addz.x      vf15, vf15, vf15z     nop
+    addz.x      vf16, vf16, vf16z     iaddiu  vi13, vi00, MAC_SIGN_X
+
+    ; Negative if the normal faces the sun
+    nop                               fmand   vi09, vi13
+    nop                               fmand   vi10, vi13
+    nop                               fmand   vi11, vi13
+    nop                               fmand   vi12, vi13
+
+    ; y = world.y - height
+    nop                               ibeq    vi09, vi13, skip1_2_skin
+    addw.y      vf13, vf05, vf31w     nop
+    subw.y      vf13, vf05, vf31w     nop
+
+skip1_2_skin:
+    nop                               ibeq    vi10, vi13, skip2_2_skin
+    addw.y      vf14, vf06, vf31w     nop
+    subw.y      vf14, vf06, vf31w     nop
+
+skip2_2_skin:
+    nop                               ibeq    vi11, vi13, skip3_2_skin
+    addw.y      vf15, vf07, vf31w     nop
+    subw.y      vf15, vf07, vf31w     nop
+
+skip3_2_skin:
+    nop                               ibeq    vi12, vi13, skip4_2_skin
+    addw.y      vf16, vf08, vf31w     nop
+    subw.y      vf16, vf08, vf31w     nop
+
+; y = max((world.y - height) / sun.y, 0)
+skip4_2_skin:
+    mulq.y      vf13, vf13, Q         nop
+    mulq.y      vf14, vf14, Q         nop
+    mulq.y      vf15, vf15, Q         nop
+    mulq.y      vf16, vf16, Q         nop
+
+    max.y       vf13, vf13, vf00      nop
+    max.y       vf14, vf14, vf00      nop
+    max.y       vf15, vf15, vf00      nop
+    max.y       vf16, vf16, vf00      nop
+
+    ; moved = world + away * y
+    muly.xyz    vf25, vf25, vf13y     nop
+    muly.xyz    vf26, vf26, vf14y     nop
+    muly.xyz    vf27, vf27, vf15y     nop
+    muly.xyz    vf28, vf28, vf16y     nop
+
+    add.xyz     vf05, vf05, vf25      nop
+    add.xyz     vf06, vf06, vf26      nop
+    add.xyz     vf07, vf07, vf27      nop
+    add.xyz     vf08, vf08, vf28      nop
+
+    ; out = (moved.x, moved.y, moved.z, 1) * camera matrix
+    nop                               lq.xyzw vf21, CAMERA_MATRIX(vi00)
+    nop                               lq.xyzw vf22, CAMERA_MATRIX+1(vi00)
+    nop                               lq.xyzw vf23, CAMERA_MATRIX+2(vi00)
+    nop                               lq.xyzw vf24, CAMERA_MATRIX+3(vi00)
+
+    mulax.xyzw  ACC, vf21, vf05x      nop
+    madday.xyzw ACC, vf22, vf05y      nop
+    maddaz.xyzw ACC, vf23, vf05z      nop
+    maddw.xyz   vf05, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf06x      nop
+    madday.xyzw ACC, vf22, vf06y      nop
+    maddaz.xyzw ACC, vf23, vf06z      nop
+    maddw.xyz   vf06, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf07x      nop
+    madday.xyzw ACC, vf22, vf07y      nop
+    maddaz.xyzw ACC, vf23, vf07z      nop
+    maddw.xyz   vf07, vf24, vf00w     nop
+
+    mulax.xyzw  ACC, vf21, vf08x      nop
+    madday.xyzw ACC, vf22, vf08y      nop
+    maddaz[e].xyzw ACC, vf23, vf08z   nop
+    maddw.xyz   vf08, vf24, vf00w     nop
+
+; vcallms 0xC00: does nothing. A `vcallms` waits for the program before it to end, and so the EE does not go
+; on before the last run, whose results it does not take
+Rdr_DSVStall:
+    nop[e]                            nop
+    nop                               nop

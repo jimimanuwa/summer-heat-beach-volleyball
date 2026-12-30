@@ -1,0 +1,211 @@
+; vutexgenskin.vsm -- the texture coordinates of a model with bones
+;
+; For Rdr_TexGenSkinST() and Rdr_TexGenSkinSTQ() of camera.c, four vertices in each run. The name of the
+; file and every label are of the prototype. (prototype name)
+;
+; The same as vutexgen.vsm, with a matrix for each vertex. TexGen_LoadMatrices() puts those of all the bones
+; in the memory of VU0, from address 0, and the low byte of the x of a vertex, which the EE reads, is the
+; address of its matrix: four quadwords for each bone.
+;
+;     vi01-vi04   the matrices of the vertices of one group
+;     vf01-vf04   the vertices of that group, in and out
+;     vi05-vi08   the same for the other group, which the EE stores and loads while the first is worked on
+;     vf05-vf08
+;     vf11-vf14   a matrix, for the first and the third vertex
+;     vf21-vf24   a matrix, for the second and the fourth: it is loaded while the one before is in use
+
+; vcallms 0x000: ST, vf01 to vf04. The first matrix is the only one that the program waits for
+Rdr_TexGenSkinSTEntry1:
+    nop                               lq.xyzw vf11, 0(vi01)
+    nop                               lq.xyzw vf12, 1(vi01)
+    nop                               lq.xyzw vf13, 2(vi01)
+    nop                               lq.xyzw vf14, 3(vi01)
+
+    ; v.xy = (v.x, v.y, v.z, 1) * matrix
+    mulax.xyzw  ACC, vf11, vf01x      lq.xyzw vf21, 0(vi02)
+    madday.xyzw ACC, vf12, vf01y      lq.xyzw vf22, 1(vi02)
+    maddaz.xyzw ACC, vf13, vf01z      lq.xyzw vf23, 2(vi02)
+    maddw.xy    vf01, vf14, vf00w     lq.xyzw vf24, 3(vi02)
+
+    mulax.xyzw  ACC, vf21, vf02x      lq.xyzw vf11, 0(vi03)
+    madday.xyzw ACC, vf22, vf02y      lq.xyzw vf12, 1(vi03)
+    maddaz.xyzw ACC, vf23, vf02z      lq.xyzw vf13, 2(vi03)
+    maddw.xy    vf02, vf24, vf00w     lq.xyzw vf14, 3(vi03)
+
+    mulax.xyzw  ACC, vf11, vf03x      lq.xyzw vf21, 0(vi04)
+    madday.xyzw ACC, vf12, vf03y      lq.xyzw vf22, 1(vi04)
+    maddaz.xyzw ACC, vf13, vf03z      lq.xyzw vf23, 2(vi04)
+    maddw.xy    vf03, vf14, vf00w     lq.xyzw vf24, 3(vi04)
+
+    mulax.xyzw  ACC, vf21, vf04x      nop
+    madday.xyzw ACC, vf22, vf04y      nop
+    maddaz.xyzw ACC, vf23, vf04z      nop
+    maddw.xy    vf04, vf24, vf00w     nop
+
+    ; z = 1, which SkinNBF_DrawTri of vushape.dsm takes for the q of the GS. The prototype does not have
+    ; this, and leaves the z of the normal or of the position there
+    addw.z      vf01, vf00, vf00w     nop
+    addw.z      vf02, vf00, vf00w     nop
+    addw[e].z   vf03, vf00, vf00w     nop
+    addw.z      vf04, vf00, vf00w     nop
+
+; vcallms 0x0C0: the same for vf05 to vf08
+Rdr_TexGenSkinSTEntry2:
+    nop                               lq.xyzw vf11, 0(vi05)
+    nop                               lq.xyzw vf12, 1(vi05)
+    nop                               lq.xyzw vf13, 2(vi05)
+    nop                               lq.xyzw vf14, 3(vi05)
+
+    ; v.xy = (v.x, v.y, v.z, 1) * matrix
+    mulax.xyzw  ACC, vf11, vf05x      lq.xyzw vf21, 0(vi06)
+    madday.xyzw ACC, vf12, vf05y      lq.xyzw vf22, 1(vi06)
+    maddaz.xyzw ACC, vf13, vf05z      lq.xyzw vf23, 2(vi06)
+    maddw.xy    vf05, vf14, vf00w     lq.xyzw vf24, 3(vi06)
+
+    mulax.xyzw  ACC, vf21, vf06x      lq.xyzw vf11, 0(vi07)
+    madday.xyzw ACC, vf22, vf06y      lq.xyzw vf12, 1(vi07)
+    maddaz.xyzw ACC, vf23, vf06z      lq.xyzw vf13, 2(vi07)
+    maddw.xy    vf06, vf24, vf00w     lq.xyzw vf14, 3(vi07)
+
+    mulax.xyzw  ACC, vf11, vf07x      lq.xyzw vf21, 0(vi08)
+    madday.xyzw ACC, vf12, vf07y      lq.xyzw vf22, 1(vi08)
+    maddaz.xyzw ACC, vf13, vf07z      lq.xyzw vf23, 2(vi08)
+    maddw.xy    vf07, vf14, vf00w     lq.xyzw vf24, 3(vi08)
+
+    mulax.xyzw  ACC, vf21, vf08x      nop
+    madday.xyzw ACC, vf22, vf08y      nop
+    maddaz.xyzw ACC, vf23, vf08z      nop
+    maddw.xy    vf08, vf24, vf00w     nop
+
+    ; z = 1
+    addw.z      vf05, vf00, vf00w     nop
+    addw.z      vf06, vf00, vf00w     nop
+    addw[e].z   vf07, vf00, vf00w     nop
+    addw.z      vf08, vf00, vf00w     nop
+
+; vcallms 0x180: STQ, vf01 to vf04
+Rdr_TexGenSkinSTQEntry1:
+    nop                               lq.xyzw vf11, 0(vi01)
+    nop                               lq.xyzw vf12, 1(vi01)
+    nop                               lq.xyzw vf13, 2(vi01)
+    nop                               lq.xyzw vf14, 3(vi01)
+
+    ; v.xyz = (v.x, v.y, v.z, 1) * matrix
+    mulax.xyzw  ACC, vf11, vf01x      lq.xyzw vf21, 0(vi02)
+    madday.xyzw ACC, vf12, vf01y      lq.xyzw vf22, 1(vi02)
+    maddaz.xyzw ACC, vf13, vf01z      lq.xyzw vf23, 2(vi02)
+    maddw.xyz   vf01, vf14, vf00w     lq.xyzw vf24, 3(vi02)
+
+    mulax.xyzw  ACC, vf21, vf02x      lq.xyzw vf11, 0(vi03)
+    madday.xyzw ACC, vf22, vf02y      lq.xyzw vf12, 1(vi03)
+    maddaz.xyzw ACC, vf23, vf02z      lq.xyzw vf13, 2(vi03)
+    maddw.xyz   vf02, vf24, vf00w     lq.xyzw vf14, 3(vi03)
+
+    mulax.xyzw  ACC, vf11, vf03x      lq.xyzw vf21, 0(vi04)
+    madday.xyzw ACC, vf12, vf03y      lq.xyzw vf22, 1(vi04)
+    maddaz.xyzw ACC, vf13, vf03z      lq.xyzw vf23, 2(vi04)
+    maddw.xyz   vf03, vf14, vf00w     lq.xyzw vf24, 3(vi04)
+
+    mulax.xyzw  ACC, vf21, vf04x      div     Q, vf00w, vf01z
+    madday.xyzw ACC, vf22, vf04y      nop
+    maddaz.xyzw ACC, vf23, vf04z      nop
+    maddw.xyz   vf04, vf24, vf00w     nop
+
+    ; v.xy = v.xy / v.z, one vertex every 8 cycles, and z = 1. Each `mulq` uses the last division, and its
+    ; pair starts the next one
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf01, vf00, vf00w     nop
+    mulq.xy     vf01, vf01, Q         div     Q, vf00w, vf02z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf02, vf00, vf00w     nop
+    mulq.xy     vf02, vf02, Q         div     Q, vf00w, vf03z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf03, vf00, vf00w     nop
+    mulq.xy     vf03, vf03, Q         div     Q, vf00w, vf04z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf04, vf00, vf00w     nop
+    mulq[e].xy  vf04, vf04, Q         nop
+    nop                               nop
+
+; vcallms 0x310: the same for vf05 to vf08
+Rdr_TexGenSkinSTQEntry2:
+    nop                               lq.xyzw vf11, 0(vi05)
+    nop                               lq.xyzw vf12, 1(vi05)
+    nop                               lq.xyzw vf13, 2(vi05)
+    nop                               lq.xyzw vf14, 3(vi05)
+
+    ; v.xyz = (v.x, v.y, v.z, 1) * matrix
+    mulax.xyzw  ACC, vf11, vf05x      lq.xyzw vf21, 0(vi06)
+    madday.xyzw ACC, vf12, vf05y      lq.xyzw vf22, 1(vi06)
+    maddaz.xyzw ACC, vf13, vf05z      lq.xyzw vf23, 2(vi06)
+    maddw.xyz   vf05, vf14, vf00w     lq.xyzw vf24, 3(vi06)
+
+    mulax.xyzw  ACC, vf21, vf06x      lq.xyzw vf11, 0(vi07)
+    madday.xyzw ACC, vf22, vf06y      lq.xyzw vf12, 1(vi07)
+    maddaz.xyzw ACC, vf23, vf06z      lq.xyzw vf13, 2(vi07)
+    maddw.xyz   vf06, vf24, vf00w     lq.xyzw vf14, 3(vi07)
+
+    mulax.xyzw  ACC, vf11, vf07x      lq.xyzw vf21, 0(vi08)
+    madday.xyzw ACC, vf12, vf07y      lq.xyzw vf22, 1(vi08)
+    maddaz.xyzw ACC, vf13, vf07z      lq.xyzw vf23, 2(vi08)
+    maddw.xyz   vf07, vf14, vf00w     lq.xyzw vf24, 3(vi08)
+
+    mulax.xyzw  ACC, vf21, vf08x      div     Q, vf00w, vf05z
+    madday.xyzw ACC, vf22, vf08y      nop
+    maddaz.xyzw ACC, vf23, vf08z      nop
+    maddw.xyz   vf08, vf24, vf00w     nop
+
+    ; v.xy = v.xy / v.z, and z = 1
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf05, vf00, vf00w     nop
+    mulq.xy     vf05, vf05, Q         div     Q, vf00w, vf06z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf06, vf00, vf00w     nop
+    mulq.xy     vf06, vf06, Q         div     Q, vf00w, vf07z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf07, vf00, vf00w     nop
+    mulq.xy     vf07, vf07, Q         div     Q, vf00w, vf08z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    addw.z      vf08, vf00, vf00w     nop
+    mulq[e].xy  vf08, vf08, Q         nop
+    nop                               nop
+
+; vcallms 0x4A0: does nothing. A `vcallms` waits for the program before it to end, and so the EE does not go
+; on before the last run, whose results it does not take
+Rdr_TexGenSkinStall:
+    nop[e]                            nop
+    nop                               nop

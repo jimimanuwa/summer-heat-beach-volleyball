@@ -1,0 +1,240 @@
+; vuskin.vsm -- moves the vertices of a model with the bones
+;
+; For Rdr_Skin1BoneProc() and Rdr_Skin2BoneProc() of skin.c. The name of the file and every label are of the
+; prototype. (prototype name)
+;
+; Skin_LoadBones() puts the matrices of the bones in the memory of VU0, from address 0, four quadwords for
+; each. They go from the model at rest to the GS, before the division: what comes out has the depth in z and
+; in w. SkinNBF_DrawTri of vushape.dsm divides by the w. Rdr_Skin9CEntry1 divides by the z, because the EE
+; puts the bytes of pADC in the w.
+;
+; The bones of a vertex are the low bytes of its x and of its y, which the EE reads and puts in vi01 to
+; vi14: each is the address of a matrix. The matrix that a program needs first is loaded by the EE itself,
+; from the scratchpad, so that the program starts at once. After that, one matrix is loaded while the one
+; before is in use, and no instruction waits:
+;
+;     vf01-vf04   the matrix that the EE loads for the first group, and then every other matrix
+;     vf28-vf31   the same for the second group. The two are apart because the EE loads one while a program
+;                 uses the other
+;     vf05-vf08   the matrices in between
+;
+; While one group is worked on, the EE stores the other and loads the next.
+
+; vcallms 0x4B0: does nothing. A `vcallms` waits for the program before it to end. Rdr_Skin2BoneProc() ends
+; with it
+Rdr_SkinStall:
+    nop[e]                            nop
+    nop                               nop
+
+; vcallms 0x4C0: one bone, vf11 to vf18. The bone of vf11 is in vf01 to vf04, and those of the next seven in
+; vi01 to vi07
+;
+; v = (v.x, v.y, v.z, 1) * matrix, four cycles for each
+Rdr_Skin1BoneEntry1:
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf05, 0(vi01)
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf06, 1(vi01)
+    maddaz.xyzw ACC, vf03, vf11z      lq.xyzw vf07, 2(vi01)
+    maddw.xyzw  vf11, vf04, vf00w     lq.xyzw vf08, 3(vi01)
+
+    mulax.xyzw  ACC, vf05, vf12x      lq.xyzw vf01, 0(vi02)
+    madday.xyzw ACC, vf06, vf12y      lq.xyzw vf02, 1(vi02)
+    maddaz.xyzw ACC, vf07, vf12z      lq.xyzw vf03, 2(vi02)
+    maddw.xyzw  vf12, vf08, vf00w     lq.xyzw vf04, 3(vi02)
+
+    mulax.xyzw  ACC, vf01, vf13x      lq.xyzw vf05, 0(vi03)
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf06, 1(vi03)
+    maddaz.xyzw ACC, vf03, vf13z      lq.xyzw vf07, 2(vi03)
+    maddw.xyzw  vf13, vf04, vf00w     lq.xyzw vf08, 3(vi03)
+
+    mulax.xyzw  ACC, vf05, vf14x      lq.xyzw vf01, 0(vi04)
+    madday.xyzw ACC, vf06, vf14y      lq.xyzw vf02, 1(vi04)
+    maddaz.xyzw ACC, vf07, vf14z      lq.xyzw vf03, 2(vi04)
+    maddw.xyzw  vf14, vf08, vf00w     lq.xyzw vf04, 3(vi04)
+
+    mulax.xyzw  ACC, vf01, vf15x      lq.xyzw vf05, 0(vi05)
+    madday.xyzw ACC, vf02, vf15y      lq.xyzw vf06, 1(vi05)
+    maddaz.xyzw ACC, vf03, vf15z      lq.xyzw vf07, 2(vi05)
+    maddw.xyzw  vf15, vf04, vf00w     lq.xyzw vf08, 3(vi05)
+
+    mulax.xyzw  ACC, vf05, vf16x      lq.xyzw vf01, 0(vi06)
+    madday.xyzw ACC, vf06, vf16y      lq.xyzw vf02, 1(vi06)
+    maddaz.xyzw ACC, vf07, vf16z      lq.xyzw vf03, 2(vi06)
+    maddw.xyzw  vf16, vf08, vf00w     lq.xyzw vf04, 3(vi06)
+
+    mulax.xyzw  ACC, vf01, vf17x      lq.xyzw vf05, 0(vi07)
+    madday.xyzw ACC, vf02, vf17y      lq.xyzw vf06, 1(vi07)
+    maddaz.xyzw ACC, vf03, vf17z      lq.xyzw vf07, 2(vi07)
+    maddw.xyzw  vf17, vf04, vf00w     lq.xyzw vf08, 3(vi07)
+
+    mulax.xyzw  ACC, vf05, vf18x      nop
+    madday.xyzw ACC, vf06, vf18y      nop
+    maddaz[e].xyzw ACC, vf07, vf18z   nop
+    maddw.xyzw  vf18, vf08, vf00w     nop
+
+; vcallms 0x5C0: the same for vf19 to vf26, with the first bone in vf28 to vf31 and the others in vi08 to
+; vi14
+Rdr_Skin1BoneEntry2:
+    mulax.xyzw  ACC, vf28, vf19x      lq.xyzw vf05, 0(vi08)
+    madday.xyzw ACC, vf29, vf19y      lq.xyzw vf06, 1(vi08)
+    maddaz.xyzw ACC, vf30, vf19z      lq.xyzw vf07, 2(vi08)
+    maddw.xyzw  vf19, vf31, vf00w     lq.xyzw vf08, 3(vi08)
+
+    mulax.xyzw  ACC, vf05, vf20x      lq.xyzw vf28, 0(vi09)
+    madday.xyzw ACC, vf06, vf20y      lq.xyzw vf29, 1(vi09)
+    maddaz.xyzw ACC, vf07, vf20z      lq.xyzw vf30, 2(vi09)
+    maddw.xyzw  vf20, vf08, vf00w     lq.xyzw vf31, 3(vi09)
+
+    mulax.xyzw  ACC, vf28, vf21x      lq.xyzw vf05, 0(vi10)
+    madday.xyzw ACC, vf29, vf21y      lq.xyzw vf06, 1(vi10)
+    maddaz.xyzw ACC, vf30, vf21z      lq.xyzw vf07, 2(vi10)
+    maddw.xyzw  vf21, vf31, vf00w     lq.xyzw vf08, 3(vi10)
+
+    mulax.xyzw  ACC, vf05, vf22x      lq.xyzw vf28, 0(vi11)
+    madday.xyzw ACC, vf06, vf22y      lq.xyzw vf29, 1(vi11)
+    maddaz.xyzw ACC, vf07, vf22z      lq.xyzw vf30, 2(vi11)
+    maddw.xyzw  vf22, vf08, vf00w     lq.xyzw vf31, 3(vi11)
+
+    mulax.xyzw  ACC, vf28, vf23x      lq.xyzw vf05, 0(vi12)
+    madday.xyzw ACC, vf29, vf23y      lq.xyzw vf06, 1(vi12)
+    maddaz.xyzw ACC, vf30, vf23z      lq.xyzw vf07, 2(vi12)
+    maddw.xyzw  vf23, vf31, vf00w     lq.xyzw vf08, 3(vi12)
+
+    mulax.xyzw  ACC, vf05, vf24x      lq.xyzw vf28, 0(vi13)
+    madday.xyzw ACC, vf06, vf24y      lq.xyzw vf29, 1(vi13)
+    maddaz.xyzw ACC, vf07, vf24z      lq.xyzw vf30, 2(vi13)
+    maddw.xyzw  vf24, vf08, vf00w     lq.xyzw vf31, 3(vi13)
+
+    mulax.xyzw  ACC, vf28, vf25x      lq.xyzw vf05, 0(vi14)
+    madday.xyzw ACC, vf29, vf25y      lq.xyzw vf06, 1(vi14)
+    maddaz.xyzw ACC, vf30, vf25z      lq.xyzw vf07, 2(vi14)
+    maddw.xyzw  vf25, vf31, vf00w     lq.xyzw vf08, 3(vi14)
+
+    mulax.xyzw  ACC, vf05, vf26x      nop
+    madday.xyzw ACC, vf06, vf26y      nop
+    maddaz[e].xyzw ACC, vf07, vf26z   nop
+    maddw.xyzw  vf26, vf08, vf00w     nop
+
+; vcallms 0x6C0: two bones, vf11 to vf14. v.w is how much the first bone counts, from 0 to 1, and the second
+; one counts the rest.
+;     first bones     vf01 to vf04, loaded by the EE, then vi01 to vi03
+;     second bones    vi04 to vi07
+;     vf20, vf22, vf24, vf26      the vertices as the first bone moves them
+;     vf21, vf23, vf25, vf27      and as the second one does
+Rdr_Skin2BoneEntry1:
+    mulax.xyzw  ACC, vf01, vf11x      lq.xyzw vf05, 0(vi04)
+    madday.xyzw ACC, vf02, vf11y      lq.xyzw vf06, 1(vi04)
+    maddaz.xyzw ACC, vf03, vf11z      lq.xyzw vf07, 2(vi04)
+    maddw.xyzw  vf20, vf04, vf00w     lq.xyzw vf08, 3(vi04)
+
+    mulax.xyzw  ACC, vf05, vf11x      lq.xyzw vf01, 0(vi01)
+    madday.xyzw ACC, vf06, vf11y      lq.xyzw vf02, 1(vi01)
+    maddaz.xyzw ACC, vf07, vf11z      lq.xyzw vf03, 2(vi01)
+    maddw.xyzw  vf21, vf08, vf00w     lq.xyzw vf04, 3(vi01)
+
+    mulax.xyzw  ACC, vf01, vf12x      lq.xyzw vf05, 0(vi05)
+    madday.xyzw ACC, vf02, vf12y      lq.xyzw vf06, 1(vi05)
+    maddaz.xyzw ACC, vf03, vf12z      lq.xyzw vf07, 2(vi05)
+    maddw.xyzw  vf22, vf04, vf00w     lq.xyzw vf08, 3(vi05)
+
+    mulax.xyzw  ACC, vf05, vf12x      lq.xyzw vf01, 0(vi02)
+    madday.xyzw ACC, vf06, vf12y      lq.xyzw vf02, 1(vi02)
+    maddaz.xyzw ACC, vf07, vf12z      lq.xyzw vf03, 2(vi02)
+    maddw.xyzw  vf23, vf08, vf00w     lq.xyzw vf04, 3(vi02)
+
+    mulax.xyzw  ACC, vf01, vf13x      lq.xyzw vf05, 0(vi06)
+    madday.xyzw ACC, vf02, vf13y      lq.xyzw vf06, 1(vi06)
+    maddaz.xyzw ACC, vf03, vf13z      lq.xyzw vf07, 2(vi06)
+    maddw.xyzw  vf24, vf04, vf00w     lq.xyzw vf08, 3(vi06)
+
+    mulax.xyzw  ACC, vf05, vf13x      lq.xyzw vf01, 0(vi03)
+    madday.xyzw ACC, vf06, vf13y      lq.xyzw vf02, 1(vi03)
+    maddaz.xyzw ACC, vf07, vf13z      lq.xyzw vf03, 2(vi03)
+    maddw.xyzw  vf25, vf08, vf00w     lq.xyzw vf04, 3(vi03)
+
+    mulax.xyzw  ACC, vf01, vf14x      lq.xyzw vf05, 0(vi07)
+    madday.xyzw ACC, vf02, vf14y      lq.xyzw vf06, 1(vi07)
+    maddaz.xyzw ACC, vf03, vf14z      lq.xyzw vf07, 2(vi07)
+    maddw.xyzw  vf26, vf04, vf00w     lq.xyzw vf08, 3(vi07)
+
+    mulax.xyzw  ACC, vf05, vf14x      nop
+    madday.xyzw ACC, vf06, vf14y      nop
+    maddaz.xyzw ACC, vf07, vf14z      nop
+    maddw.xyzw  vf27, vf08, vf00w     nop
+
+    ; v = second + first * v.w - second * v.w
+    mulaw.xyzw  ACC, vf21, vf00w      nop
+    maddaw.xyzw ACC, vf20, vf11w      nop
+    msubw.xyzw  vf11, vf21, vf11w     nop
+
+    mulaw.xyzw  ACC, vf23, vf00w      nop
+    maddaw.xyzw ACC, vf22, vf12w      nop
+    msubw.xyzw  vf12, vf23, vf12w     nop
+
+    mulaw.xyzw  ACC, vf25, vf00w      nop
+    maddaw.xyzw ACC, vf24, vf13w      nop
+    msubw.xyzw  vf13, vf25, vf13w     nop
+
+    mulaw.xyzw  ACC, vf27, vf00w      nop
+    maddaw[e].xyzw ACC, vf26, vf14w   nop
+    msubw.xyzw  vf14, vf27, vf14w     nop
+
+; vcallms 0x820: the same for vf15 to vf18
+;     first bones     vf28 to vf31, loaded by the EE, then vi08 to vi10
+;     second bones    vi11 to vi14
+Rdr_Skin2BoneEntry2:
+    mulax.xyzw  ACC, vf28, vf15x      lq.xyzw vf05, 0(vi11)
+    madday.xyzw ACC, vf29, vf15y      lq.xyzw vf06, 1(vi11)
+    maddaz.xyzw ACC, vf30, vf15z      lq.xyzw vf07, 2(vi11)
+    maddw.xyzw  vf20, vf31, vf00w     lq.xyzw vf08, 3(vi11)
+
+    mulax.xyzw  ACC, vf05, vf15x      lq.xyzw vf28, 0(vi08)
+    madday.xyzw ACC, vf06, vf15y      lq.xyzw vf29, 1(vi08)
+    maddaz.xyzw ACC, vf07, vf15z      lq.xyzw vf30, 2(vi08)
+    maddw.xyzw  vf21, vf08, vf00w     lq.xyzw vf31, 3(vi08)
+
+    mulax.xyzw  ACC, vf28, vf16x      lq.xyzw vf05, 0(vi12)
+    madday.xyzw ACC, vf29, vf16y      lq.xyzw vf06, 1(vi12)
+    maddaz.xyzw ACC, vf30, vf16z      lq.xyzw vf07, 2(vi12)
+    maddw.xyzw  vf22, vf31, vf00w     lq.xyzw vf08, 3(vi12)
+
+    mulax.xyzw  ACC, vf05, vf16x      lq.xyzw vf28, 0(vi09)
+    madday.xyzw ACC, vf06, vf16y      lq.xyzw vf29, 1(vi09)
+    maddaz.xyzw ACC, vf07, vf16z      lq.xyzw vf30, 2(vi09)
+    maddw.xyzw  vf23, vf08, vf00w     lq.xyzw vf31, 3(vi09)
+
+    mulax.xyzw  ACC, vf28, vf17x      lq.xyzw vf05, 0(vi13)
+    madday.xyzw ACC, vf29, vf17y      lq.xyzw vf06, 1(vi13)
+    maddaz.xyzw ACC, vf30, vf17z      lq.xyzw vf07, 2(vi13)
+    maddw.xyzw  vf24, vf31, vf00w     lq.xyzw vf08, 3(vi13)
+
+    mulax.xyzw  ACC, vf05, vf17x      lq.xyzw vf28, 0(vi10)
+    madday.xyzw ACC, vf06, vf17y      lq.xyzw vf29, 1(vi10)
+    maddaz.xyzw ACC, vf07, vf17z      lq.xyzw vf30, 2(vi10)
+    maddw.xyzw  vf25, vf08, vf00w     lq.xyzw vf31, 3(vi10)
+
+    mulax.xyzw  ACC, vf28, vf18x      lq.xyzw vf05, 0(vi14)
+    madday.xyzw ACC, vf29, vf18y      lq.xyzw vf06, 1(vi14)
+    maddaz.xyzw ACC, vf30, vf18z      lq.xyzw vf07, 2(vi14)
+    maddw.xyzw  vf26, vf31, vf00w     lq.xyzw vf08, 3(vi14)
+
+    mulax.xyzw  ACC, vf05, vf18x      nop
+    madday.xyzw ACC, vf06, vf18y      nop
+    maddaz.xyzw ACC, vf07, vf18z      nop
+    maddw.xyzw  vf27, vf08, vf00w     nop
+
+    ; v = second + first * v.w - second * v.w
+    mulaw.xyzw  ACC, vf21, vf00w      nop
+    maddaw.xyzw ACC, vf20, vf15w      nop
+    msubw.xyzw  vf15, vf21, vf15w     nop
+
+    mulaw.xyzw  ACC, vf23, vf00w      nop
+    maddaw.xyzw ACC, vf22, vf16w      nop
+    msubw.xyzw  vf16, vf23, vf16w     nop
+
+    mulaw.xyzw  ACC, vf25, vf00w      nop
+    maddaw.xyzw ACC, vf24, vf17w      nop
+    msubw.xyzw  vf17, vf25, vf17w     nop
+
+    mulaw.xyzw  ACC, vf27, vf00w      nop
+    maddaw[e].xyzw ACC, vf26, vf18w   nop
+    msubw.xyzw  vf18, vf27, vf18w     nop

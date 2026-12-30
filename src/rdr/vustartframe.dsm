@@ -1,0 +1,31 @@
+; vustartframe.dsm -- what VU1 does once at the start of every frame
+;
+; Rdr_BeginFrame() calls it from the DMA list. Rdr_VUStartFrameProg and the name of the file are of the
+; prototype. (prototype name)
+
+    .global Rdr_VUStartFrameProg
+
+    .section .vutext, "ax"
+    .align 4
+
+; The two triangles of sVUConst that vushape.dsm fills in: where they are in the memory of VU1, in quadwords
+    .equ TRIANGLE_0, 0
+    .equ TRIANGLE_1, 13
+
+Rdr_VUStartFrameProg:
+    DMAret *
+    vifnop
+    MPG 0, *
+    ; vi14 is the triangle that a program is filling in, and vi13 the one that the GS may still be reading.
+    ; They change places at each triangle, and keep their values from one program to the next: nothing sets
+    ; them again until the next frame
+    nop                                     iaddiu  vi14, vi00, TRIANGLE_0
+    nop                                     iaddiu  vi13, vi00, TRIANGLE_1
+    nop[e]                                  nop
+    nop                                     nop
+    .EndMPG
+    mscal 0                                 ; runs it
+    flush                                   ; and waits until it ends
+    vifnop
+    vifnop
+    .EndDmaData

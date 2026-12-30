@@ -1,0 +1,395 @@
+; vutexgen.vsm -- the texture coordinates of a model without bones
+;
+; For Rdr_TexGenST() and Rdr_TexGenSTQ() of camera.c, twelve vertices in each run. The name of the file and
+; every label are of the prototype. (prototype name)
+;
+; What comes in is a normal, a position or a texture coordinate of the model (the source of sTexGen), and
+; what goes out is that times the matrix that TexGen_SetMatrix() makes. There are two kinds:
+;     ST          x and y are the coordinates, and z and w stay as they came
+;     STQ         x, y and z are found, and x and y are divided by z: what is on the screen behind the model.
+;                 z stays as the depth from the camera, and w as it came
+; For models without bones nothing reads the z that goes out: the programs of vushape.dsm that take a z get
+; a 1 there from the VIF, by the mask of strip.c, and the others put it themselves. TexGen_MakeSkinned()
+; comes here too, for a skin whose texture coordinates move, and then SkinNBF_DrawTri takes the z for the q
+; of the GS: it is the one that the coordinate came with, which is 1 in all the .skn files.
+;
+;     vf25-vf28   the rows of the matrix, from VU0_LOAD_TEXGEN_MATRIX of vu0asm.h
+;     vf01-vf12   the vertices of one group, in and out
+;     vf13-vf24   those of the other, which the EE stores and loads while the first is worked on
+
+; vcallms 0x3A0: ST, vf01 to vf12. v.xy = (v.x, v.y, v.z, 1) * matrix, four cycles for each
+Rdr_TexGenSTEntry1:
+    mulax.xyzw  ACC, vf25, vf01x      nop
+    madday.xyzw ACC, vf26, vf01y      nop
+    maddaz.xyzw ACC, vf27, vf01z      nop
+    maddw.xy    vf01, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf02x      nop
+    madday.xyzw ACC, vf26, vf02y      nop
+    maddaz.xyzw ACC, vf27, vf02z      nop
+    maddw.xy    vf02, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf03x      nop
+    madday.xyzw ACC, vf26, vf03y      nop
+    maddaz.xyzw ACC, vf27, vf03z      nop
+    maddw.xy    vf03, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf04x      nop
+    madday.xyzw ACC, vf26, vf04y      nop
+    maddaz.xyzw ACC, vf27, vf04z      nop
+    maddw.xy    vf04, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf05x      nop
+    madday.xyzw ACC, vf26, vf05y      nop
+    maddaz.xyzw ACC, vf27, vf05z      nop
+    maddw.xy    vf05, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf06x      nop
+    madday.xyzw ACC, vf26, vf06y      nop
+    maddaz.xyzw ACC, vf27, vf06z      nop
+    maddw.xy    vf06, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf07x      nop
+    madday.xyzw ACC, vf26, vf07y      nop
+    maddaz.xyzw ACC, vf27, vf07z      nop
+    maddw.xy    vf07, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf08x      nop
+    madday.xyzw ACC, vf26, vf08y      nop
+    maddaz.xyzw ACC, vf27, vf08z      nop
+    maddw.xy    vf08, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf09x      nop
+    madday.xyzw ACC, vf26, vf09y      nop
+    maddaz.xyzw ACC, vf27, vf09z      nop
+    maddw.xy    vf09, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf10x      nop
+    madday.xyzw ACC, vf26, vf10y      nop
+    maddaz.xyzw ACC, vf27, vf10z      nop
+    maddw.xy    vf10, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf11x      nop
+    madday.xyzw ACC, vf26, vf11y      nop
+    maddaz.xyzw ACC, vf27, vf11z      nop
+    maddw.xy    vf11, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf12x      nop
+    madday.xyzw ACC, vf26, vf12y      nop
+    maddaz[e].xyzw ACC, vf27, vf12z   nop
+    maddw.xy    vf12, vf28, vf00w     nop
+
+; vcallms 0x520: the same for vf13 to vf24
+Rdr_TexGenSTEntry2:
+    mulax.xyzw  ACC, vf25, vf13x      nop
+    madday.xyzw ACC, vf26, vf13y      nop
+    maddaz.xyzw ACC, vf27, vf13z      nop
+    maddw.xy    vf13, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf14x      nop
+    madday.xyzw ACC, vf26, vf14y      nop
+    maddaz.xyzw ACC, vf27, vf14z      nop
+    maddw.xy    vf14, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf15x      nop
+    madday.xyzw ACC, vf26, vf15y      nop
+    maddaz.xyzw ACC, vf27, vf15z      nop
+    maddw.xy    vf15, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf16x      nop
+    madday.xyzw ACC, vf26, vf16y      nop
+    maddaz.xyzw ACC, vf27, vf16z      nop
+    maddw.xy    vf16, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf17x      nop
+    madday.xyzw ACC, vf26, vf17y      nop
+    maddaz.xyzw ACC, vf27, vf17z      nop
+    maddw.xy    vf17, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf18x      nop
+    madday.xyzw ACC, vf26, vf18y      nop
+    maddaz.xyzw ACC, vf27, vf18z      nop
+    maddw.xy    vf18, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf19x      nop
+    madday.xyzw ACC, vf26, vf19y      nop
+    maddaz.xyzw ACC, vf27, vf19z      nop
+    maddw.xy    vf19, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf20x      nop
+    madday.xyzw ACC, vf26, vf20y      nop
+    maddaz.xyzw ACC, vf27, vf20z      nop
+    maddw.xy    vf20, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf21x      nop
+    madday.xyzw ACC, vf26, vf21y      nop
+    maddaz.xyzw ACC, vf27, vf21z      nop
+    maddw.xy    vf21, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf22x      nop
+    madday.xyzw ACC, vf26, vf22y      nop
+    maddaz.xyzw ACC, vf27, vf22z      nop
+    maddw.xy    vf22, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf23x      nop
+    madday.xyzw ACC, vf26, vf23y      nop
+    maddaz.xyzw ACC, vf27, vf23z      nop
+    maddw.xy    vf23, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf24x      nop
+    madday.xyzw ACC, vf26, vf24y      nop
+    maddaz[e].xyzw ACC, vf27, vf24z   nop
+    maddw.xy    vf24, vf28, vf00w     nop
+
+; vcallms 0x6A0: STQ, vf01 to vf12
+;
+; While a vertex is divided, two more are multiplied. `div` takes 7 cycles, and until they are over a `mulq`
+; reads the Q of the division before: so one pair can use the last result and start the next one. The
+; divisions fall behind, and at the end seven of the twelve are left.
+Rdr_TexGenSTQEntry1:
+    mulax.xyzw  ACC, vf25, vf01x      nop
+    madday.xyzw ACC, vf26, vf01y      nop
+    maddaz.xyzw ACC, vf27, vf01z      nop
+    maddw.xyz   vf01, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf02x      div     Q, vf00w, vf01z
+    madday.xyzw ACC, vf26, vf02y      nop
+    maddaz.xyzw ACC, vf27, vf02z      nop
+    maddw.xyz   vf02, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf03x      nop
+    madday.xyzw ACC, vf26, vf03y      nop
+    maddaz.xyzw ACC, vf27, vf03z      nop
+    maddw.xyz   vf03, vf28, vf00w     nop
+
+    ; v1.xy / v1.z, and 1 / v2.z begins
+    mulq.xy     vf01, vf01, Q         div     Q, vf00w, vf02z
+
+    mulax.xyzw  ACC, vf25, vf04x      nop
+    madday.xyzw ACC, vf26, vf04y      nop
+    maddaz.xyzw ACC, vf27, vf04z      nop
+    maddw.xyz   vf04, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf05x      nop
+    madday.xyzw ACC, vf26, vf05y      nop
+    maddaz.xyzw ACC, vf27, vf05z      nop
+    maddw.xyz   vf05, vf28, vf00w     nop
+
+    mulq.xy     vf02, vf02, Q         div     Q, vf00w, vf03z
+
+    mulax.xyzw  ACC, vf25, vf06x      nop
+    madday.xyzw ACC, vf26, vf06y      nop
+    maddaz.xyzw ACC, vf27, vf06z      nop
+    maddw.xyz   vf06, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf07x      nop
+    madday.xyzw ACC, vf26, vf07y      nop
+    maddaz.xyzw ACC, vf27, vf07z      nop
+    maddw.xyz   vf07, vf28, vf00w     nop
+
+    mulq.xy     vf03, vf03, Q         div     Q, vf00w, vf04z
+
+    mulax.xyzw  ACC, vf25, vf08x      nop
+    madday.xyzw ACC, vf26, vf08y      nop
+    maddaz.xyzw ACC, vf27, vf08z      nop
+    maddw.xyz   vf08, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf09x      nop
+    madday.xyzw ACC, vf26, vf09y      nop
+    maddaz.xyzw ACC, vf27, vf09z      nop
+    maddw.xyz   vf09, vf28, vf00w     nop
+
+    mulq.xy     vf04, vf04, Q         div     Q, vf00w, vf05z
+
+    mulax.xyzw  ACC, vf25, vf10x      nop
+    madday.xyzw ACC, vf26, vf10y      nop
+    maddaz.xyzw ACC, vf27, vf10z      nop
+    maddw.xyz   vf10, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf11x      nop
+    madday.xyzw ACC, vf26, vf11y      nop
+    maddaz.xyzw ACC, vf27, vf11z      nop
+    maddw.xyz   vf11, vf28, vf00w     nop
+
+    mulq.xy     vf05, vf05, Q         div     Q, vf00w, vf06z
+
+    mulax.xyzw  ACC, vf25, vf12x      nop
+    madday.xyzw ACC, vf26, vf12y      nop
+    maddaz.xyzw ACC, vf27, vf12z      nop
+    maddw.xyz   vf12, vf28, vf00w     nop
+
+    ; Only divisions from here on
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf06, vf06, Q         div     Q, vf00w, vf07z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf07, vf07, Q         div     Q, vf00w, vf08z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf08, vf08, Q         div     Q, vf00w, vf09z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf09, vf09, Q         div     Q, vf00w, vf10z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf10, vf10, Q         div     Q, vf00w, vf11z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf11, vf11, Q         div     Q, vf00w, vf12z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq[e].xy  vf12, vf12, Q         nop
+    nop                               nop
+
+; vcallms 0x9C0: the same for vf13 to vf24
+Rdr_TexGenSTQEntry2:
+    mulax.xyzw  ACC, vf25, vf13x      nop
+    madday.xyzw ACC, vf26, vf13y      nop
+    maddaz.xyzw ACC, vf27, vf13z      nop
+    maddw.xyz   vf13, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf14x      div     Q, vf00w, vf13z
+    madday.xyzw ACC, vf26, vf14y      nop
+    maddaz.xyzw ACC, vf27, vf14z      nop
+    maddw.xyz   vf14, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf15x      nop
+    madday.xyzw ACC, vf26, vf15y      nop
+    maddaz.xyzw ACC, vf27, vf15z      nop
+    maddw.xyz   vf15, vf28, vf00w     nop
+
+    mulq.xy     vf13, vf13, Q         div     Q, vf00w, vf14z
+
+    mulax.xyzw  ACC, vf25, vf16x      nop
+    madday.xyzw ACC, vf26, vf16y      nop
+    maddaz.xyzw ACC, vf27, vf16z      nop
+    maddw.xyz   vf16, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf17x      nop
+    madday.xyzw ACC, vf26, vf17y      nop
+    maddaz.xyzw ACC, vf27, vf17z      nop
+    maddw.xyz   vf17, vf28, vf00w     nop
+
+    mulq.xy     vf14, vf14, Q         div     Q, vf00w, vf15z
+
+    mulax.xyzw  ACC, vf25, vf18x      nop
+    madday.xyzw ACC, vf26, vf18y      nop
+    maddaz.xyzw ACC, vf27, vf18z      nop
+    maddw.xyz   vf18, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf19x      nop
+    madday.xyzw ACC, vf26, vf19y      nop
+    maddaz.xyzw ACC, vf27, vf19z      nop
+    maddw.xyz   vf19, vf28, vf00w     nop
+
+    mulq.xy     vf15, vf15, Q         div     Q, vf00w, vf16z
+
+    mulax.xyzw  ACC, vf25, vf20x      nop
+    madday.xyzw ACC, vf26, vf20y      nop
+    maddaz.xyzw ACC, vf27, vf20z      nop
+    maddw.xyz   vf20, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf21x      nop
+    madday.xyzw ACC, vf26, vf21y      nop
+    maddaz.xyzw ACC, vf27, vf21z      nop
+    maddw.xyz   vf21, vf28, vf00w     nop
+
+    mulq.xy     vf16, vf16, Q         div     Q, vf00w, vf17z
+
+    mulax.xyzw  ACC, vf25, vf22x      nop
+    madday.xyzw ACC, vf26, vf22y      nop
+    maddaz.xyzw ACC, vf27, vf22z      nop
+    maddw.xyz   vf22, vf28, vf00w     nop
+
+    mulax.xyzw  ACC, vf25, vf23x      nop
+    madday.xyzw ACC, vf26, vf23y      nop
+    maddaz.xyzw ACC, vf27, vf23z      nop
+    maddw.xyz   vf23, vf28, vf00w     nop
+
+    mulq.xy     vf17, vf17, Q         div     Q, vf00w, vf18z
+
+    mulax.xyzw  ACC, vf25, vf24x      nop
+    madday.xyzw ACC, vf26, vf24y      nop
+    maddaz.xyzw ACC, vf27, vf24z      nop
+    maddw.xyz   vf24, vf28, vf00w     nop
+
+    ; Only divisions from here on
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf18, vf18, Q         div     Q, vf00w, vf19z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf19, vf19, Q         div     Q, vf00w, vf20z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf20, vf20, Q         div     Q, vf00w, vf21z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf21, vf21, Q         div     Q, vf00w, vf22z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf22, vf22, Q         div     Q, vf00w, vf23z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq.xy     vf23, vf23, Q         div     Q, vf00w, vf24z
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    nop                               nop
+    mulq[e].xy  vf24, vf24, Q         nop
+    nop                               nop
+
+; vcallms 0xCE0: does nothing. A `vcallms` waits for the program before it to end, and so the EE does not go
+; on before the last run, whose results it does not take
+Rdr_TexGenStall:
+    nop[e]                            nop
+    nop                               nop
